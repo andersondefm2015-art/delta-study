@@ -1,0 +1,1940 @@
+
+/* =====================================================
+   DELTA STUDY 1.0
+   MOTOR DE PLANEJAMENTO INTELIGENTE
+   planner.js
+===================================================== */
+
+"use strict";
+
+const DeltaPlanner = (() => {
+
+    const DS = window.DeltaStudy;
+
+    const $ = id => document.getElementById(id);
+
+    const HORIZON = 30;
+
+    const WEIGHTS = {
+        priority: 25,
+        frequency: 25,
+        performance: 20,
+        pending: 15,
+        workload: 15
+    };
+
+    const TASK_NAMES = {
+        theory: "Doutrina — PDF",
+        law: "Lei seca",
+        jurisprudence: "Jurisprudência — Delta Juris",
+        questions: "Questões",
+        simulation: "Simulado",
+        review: "Revisão"
+    };
+
+    function state() {
+        return DS.getState();
+    }
+
+    function escape(value) {
+        return DS.escapeHTML(value);
+    }
+
+    function daysBetween(first, second) {
+
+        return Math.round(
+            (
+                Date.parse(second + "T12:00:00Z") -
+                Date.parse(first + "T12:00:00Z")
+            ) / 86400000
+        );
+
+    }
+
+    function clamp(value, min, max) {
+        return Math.min(max, Math.max(min, value));
+    }
+
+    /* =================================================
+       CONTEÚDOS E DISCIPLINAS
+    ================================================= */
+
+    function getContents(subjectId) {
+
+        return state().contents
+            .filter(content =>
+                content.subjectId === subjectId
+            )
+            .sort((a, b) =>
+                Number(a.order || 0) -
+                Number(b.order || 0)
+            );
+
+    }
+
+    function getPendingContents(subjectId) {
+
+        return getContents(subjectId).filter(
+            content => content.completed !== true
+        );
+
+    }
+
+    function contentRemainingPages(content) {
+
+        const start = Number(content.startPage);
+        const end = Number(content.endPage);
+
+        if (
+            !Number.isFinite(start) ||
+            !Number.isFinite(end) ||
+            start < 1 ||
+            end < start
+        ) return 0;
+
+        const last = Number(
+            content.lastPage ?? start - 1
+        );
+
+        return Math.max(
+            0,
+            end - Math.max(start - 1, last)
+        );
+
+    }
+
+    function subjectAccuracy(subjectId) {
+
+        const records = state().questions.filter(
+            item => item.subjectId === subjectId
+        );
+
+        const correct = records.reduce(
+            (sum, item) =>
+                sum + Number(item.correct || 0),
+            0
+        );
+
+        const wrong = records.reduce(
+            (sum, item) =>
+                sum + Number(item.wrong || 0),
+            0
+        );
+
+        const total = correct + wrong;
+
+        if (total < 20) return null;
+
+        return correct / total;
+
+    }
+
+    /* =================================================
+       HISTÓRICO E FREQUÊNCIA
+    ================================================= */
+
+    function lastStudyDate(subjectId, beforeDate, plan) {
+
+        const actual = state().studyLogs
+            .filter(log =>
+                log.subjectId === subjectId &&
+                log.date < beforeDate &&
+                Number(log.minutes) > 0
+            )
+            .map(log => log.date);
+
+        const planned = plan
+            .filter(day =>
+                day.subjectId === subjectId &&
+                day.date < beforeDate &&
+                day.type === "study"
+            )
+            .map(day => day.date);
+
+        const dates = [...actual, ...planned].sort();
+
+        return dates.length
+            ? dates[dates.length - 1]
+            : null;
+
+    }
+
+    function allocatedMinutes(subjectId, plan) {
+
+        return plan
+            .filter(day =>
+                day.subjectId === subjectId &&
+                day.type === "study"
+            )
+            .reduce(
+                (sum, day) =>
+                    sum + Number(day.availableMinutes || 0),
+                0
+            );
+
+    }
+
+    function overdueTasks(subjectId, date, plan) {
+
+        return plan
+            .filter(day =>
+                day.subjectId === subjectId &&
+                day.date < date
+            )
+            .flatMap(day => day.tasks || [])
+            .filter(task =>
+                task.completed !== true &&
+                task.status !== "rescheduled" &&
+                task.status !== "cancelled"
+            );
+
+    }
+
+    /* =================================================
+       PONTUAÇÃO DE PRIORIDADE
+    ================================================= */
+
+    function scoreSubject(subject, date, plan) {
+
+        const priority = clamp(
+            Number(subject.priority || 2),
+            1,
+            4
+        ) / 4;
+
+        const lastDate = lastStudyDate(
+            subject.id,
+            date,
+            plan
+        );
+
+        const gap = lastDate
+            ? Math.max(
+                0,
+                daysBetween(lastDate, date)
+            )
+            : 14;
+
+        const frequency = Math.min(gap / 14, 1);
+
+        const accuracy = subjectAccuracy(subject.id);
+
+        const weakness = accuracy === null
+            ? 0.5
+            : 1 - accuracy;
+
+        const pending = overdueTasks(
+            subject.id,
+            DS.today(),
+            plan
+        );
+
+        const pendingScore = Math.min(
+            pending.length / 8,
+            1
+        );
+
+        const contents = getPendingContents(
+            subject.id
+        );
+
+        const pages = contents.reduce(
+            (sum, content) =>
+                sum + contentRemainingPages(content),
+            0
+        );
+
+        const workload = Math.min(
+            pages / 300,
+            1
+        );
+
+        let score =
+            priority * WEIGHTS.priority +
+            frequency * WEIGHTS.frequency +
+            weakness * WEIGHTS.performance +
+            pendingScore * WEIGHTS.pending +
+            workload * WEIGHTS.workload;
+
+        const allocated = allocatedMinutes(
+            subject.id,
+            plan
+        );
+
+        const totalAllocated = plan
+            .filter(day => day.type === "study")
+            .reduce(
+                (sum, day) =>
+                    sum + Number(day.availableMinutes || 0),
+                0
+            );
+
+        const active = DS.activeSubjects();
+
+        const targetWeight = item =>
+            Number(item.targetMinutes) > 0
+                ? Number(item.targetMinutes)
+                : Number(item.priority || 2) * 60;
+
+        const totalWeights = active.reduce(
+            (sum, item) =>
+                sum + targetWeight(item),
+            0
+        );
+
+        const expectedShare =
+            targetWeight(subject) /
+            Math.max(1, totalWeights);
+
+        if (totalAllocated > 0) {
+
+            const actualShare =
+                allocated / totalAllocated;
+
+            score += clamp(
+                (expectedShare - actualShare) * 100,
+                -40,
+                40
+            );
+
+        }
+
+        if (lastDate === DS.addDays(date, -1)) {
+
+            if (active.length > 1) {
+                score -= 25;
+            }
+
+        }
+
+        return {
+            subject,
+            score
+        };
+
+    }
+
+    function chooseSubject(date, plan) {
+
+        const ranked = DS.activeSubjects()
+            .map(subject =>
+                scoreSubject(subject, date, plan)
+            )
+            .sort((a, b) =>
+                b.score - a.score ||
+                a.subject.name.localeCompare(
+                    b.subject.name,
+                    "pt-BR"
+                )
+            );
+
+        return ranked[0]?.subject || null;
+
+    }
+
+    /* =================================================
+       DISTRIBUIÇÃO DA CARGA HORÁRIA
+    ================================================= */
+
+    function distributeMinutes(availableMinutes) {
+
+        const settings = state().settings;
+
+        const jurisprudence = 60;
+
+        const questions = 60;
+
+        const remaining = Math.max(
+            0,
+            availableMinutes -
+            jurisprudence -
+            questions
+        );
+
+        const theory = Math.round(
+            remaining *
+            clamp(
+                Number(settings.theoryPercentage ?? 67),
+                0,
+                100
+            ) / 100
+        );
+
+        const law = remaining - theory;
+
+        return {
+            theory,
+            law,
+            jurisprudence,
+            questions
+        };
+
+    }
+
+    /* =================================================
+       SELEÇÃO DE PÁGINAS DOS PDFs
+    ================================================= */
+
+    function plannedLastPage(contentId, plan) {
+
+        const pages = plan
+            .filter(day => day.date >= DS.today())
+            .flatMap(day => day.tasks || [])
+            .filter(task =>
+                task.type === "theory" &&
+                task.status !== "rescheduled" &&
+                task.status !== "cancelled"
+            )
+            .flatMap(task => task.contents || [])
+            .filter(content =>
+                content.contentId === contentId
+            )
+            .map(content => Number(content.endPage))
+            .filter(Number.isFinite);
+
+        return pages.length
+            ? Math.max(...pages)
+            : null;
+
+    }
+
+    function selectTheory(subjectId, minutes, plan) {
+
+        const readingSpeed = Math.max(
+            1,
+            Number(state().settings.readingSpeed || 10)
+        );
+
+        let capacity = Math.floor(
+            minutes * readingSpeed / 60
+        );
+
+        const selected = [];
+
+        const pending = getPendingContents(subjectId);
+
+        for (const content of pending) {
+
+            if (capacity <= 0) break;
+
+            const start = Number(content.startPage);
+            const end = Number(content.endPage);
+
+            if (
+                !Number.isFinite(start) ||
+                !Number.isFinite(end) ||
+                start < 1 ||
+                end < start
+            ) continue;
+
+            const actualLast = Number(
+                content.lastPage ?? start - 1
+            );
+
+            const plannedLast = plannedLastPage(
+                content.id,
+                plan
+            );
+
+            const nextPage = Math.max(
+                start,
+                actualLast + 1,
+                plannedLast === null
+                    ? start
+                    : plannedLast + 1
+            );
+
+            if (nextPage > end) continue;
+
+            const count = Math.min(
+                capacity,
+                end - nextPage + 1
+            );
+
+            selected.push({
+
+                contentId: content.id,
+
+                materialId: content.materialId || null,
+
+                title: content.title || "Conteúdo",
+
+                subtitle: content.subtitle || "",
+
+                startPage: nextPage,
+
+                endPage: nextPage + count - 1,
+
+                articles: content.articles || [],
+
+                lawName: content.lawName || ""
+
+            });
+
+            capacity -= count;
+
+        }
+
+        return selected;
+
+    }
+
+    /* =================================================
+       SELEÇÃO DE ARTIGOS DE LEI SECA
+    ================================================= */
+
+    function selectLegislation(subjectId, contents) {
+
+        const linked = contents.flatMap(content => {
+
+            const articles = Array.isArray(
+                content.articles
+            )
+                ? content.articles
+                : [content.articles];
+
+            return articles
+                .filter(Boolean)
+                .map(article => ({
+
+                    law: content.lawName || "",
+
+                    articles: String(article),
+
+                    title: content.title
+
+                }));
+
+        });
+
+        const topics = contents.map(
+            content => content.title
+        );
+
+        const registered = state().legislation
+            .filter(item =>
+                item.subjectId === subjectId &&
+                topics.includes(item.topic)
+            )
+            .map(item => ({
+
+                law: item.law || "",
+
+                articles: Array.isArray(item.articles)
+                    ? item.articles.join(", ")
+                    : String(item.articles || ""),
+
+                title: item.topic || ""
+
+            }));
+
+        const unique = new Map();
+
+        [...linked, ...registered].forEach(item => {
+
+            const key =
+                item.law + "|" + item.articles;
+
+            unique.set(key, item);
+
+        });
+
+        return [...unique.values()];
+
+    }
+
+    /* =================================================
+       CRIAÇÃO DAS TAREFAS
+    ================================================= */
+
+    function createTask(type, minutes, options = {}) {
+
+        return {
+
+            id: DS.uid(),
+
+            type,
+
+            title: TASK_NAMES[type] || type,
+
+            plannedMinutes: minutes,
+
+            actualMinutes: 0,
+
+            completed: false,
+
+            status: "pending",
+
+            completedAt: null,
+
+            contents: [],
+
+            articles: [],
+
+            topics: [],
+
+            notes: "",
+
+            ...options
+
+        };
+
+    }
+
+    function createStudyDay(date, subject, minutes, plan) {
+
+        const distribution = distributeMinutes(
+            minutes
+        );
+
+        const contents = selectTheory(
+            subject.id,
+            distribution.theory,
+            plan
+        );
+
+        const articles = selectLegislation(
+            subject.id,
+            contents
+        );
+
+        const topics = [...new Set(
+            contents.map(content => content.title)
+        )];
+
+        const tasks = [];
+
+        if (distribution.theory > 0) {
+
+            tasks.push(createTask(
+
+                "theory",
+
+                distribution.theory,
+
+                {
+
+                    subjectId: subject.id,
+
+                    contents,
+
+                    topics,
+
+                    description: contents.length
+                        ? "Estudar os conteúdos programados."
+                        : "Conteúdo a definir no catálogo de PDFs."
+
+                }
+
+            ));
+
+        }
+
+        if (distribution.law > 0) {
+
+            tasks.push(createTask(
+
+                "law",
+
+                distribution.law,
+
+                {
+
+                    subjectId: subject.id,
+
+                    articles,
+
+                    topics,
+
+                    description: articles.length
+                        ? "Ler os artigos vinculados."
+                        : "Artigos a definir no catálogo de legislação."
+
+                }
+
+            ));
+
+        }
+
+        tasks.push(createTask(
+
+            "jurisprudence",
+
+            60,
+
+            {
+
+                subjectId: subject.id,
+
+                topics,
+
+                source: "delta-juris",
+
+                description:
+                    "Estudar jurisprudências da disciplina do dia."
+
+            }
+
+        ));
+
+        tasks.push(createTask(
+
+            "questions",
+
+            60,
+
+            {
+
+                subjectId: subject.id,
+
+                topics,
+
+                source: "delta-juris",
+
+                integrationStatus: "pending",
+
+                description:
+                    "Resolver e corrigir questões relacionadas ao conteúdo."
+
+            }
+
+        ));
+
+        return {
+
+            id: DS.uid(),
+
+            date,
+
+            type: "study",
+
+            subjectId: subject.id,
+
+            subjectName: subject.name,
+
+            availableMinutes: minutes,
+
+            tasks,
+
+            createdAt: new Date().toISOString()
+
+        };
+
+    }
+
+    /* =================================================
+       SIMULADOS
+    ================================================= */
+
+    function isSimulationDate(date) {
+
+        return DS.simulationSchedule().some(
+            item => item.date === date
+        );
+
+    }
+
+    function createSimulationDay(date, minutes) {
+
+        return {
+
+            id: DS.uid(),
+
+            date,
+
+            type: "simulation",
+
+            subjectId: null,
+
+            subjectName: "Simulado geral",
+
+            availableMinutes: minutes,
+
+            tasks: [
+
+                createTask(
+
+                    "simulation",
+
+                    minutes,
+
+                    {
+
+                        description:
+                            "Realizar e corrigir o simulado de desempenho.",
+
+                        source: "delta-juris",
+
+                        integrationStatus: "pending"
+
+                    }
+
+                )
+
+            ]
+
+        };
+
+    }
+
+    function createRestDay(date, minutes = 0) {
+
+        return {
+
+            id: DS.uid(),
+
+            date,
+
+            type: "rest",
+
+            subjectId: null,
+
+            subjectName: "Descanso",
+
+            availableMinutes: minutes,
+
+            tasks: []
+
+        };
+
+    }
+
+    /* =================================================
+       PROTEÇÃO DO HISTÓRICO
+    ================================================= */
+
+    function hasActivity(day) {
+
+        return (day.tasks || []).some(task =>
+
+            task.completed === true ||
+
+            Number(task.actualMinutes || 0) > 0 ||
+
+            task.status === "partial" ||
+
+            task.status === "in-progress" ||
+
+            Boolean(task.notes)
+
+        ) || state().studyLogs.some(log =>
+
+            log.date === day.date &&
+            Number(log.minutes || 0) > 0
+
+        );
+
+    }
+
+    function protectedDays() {
+
+        const currentDate = DS.today();
+
+        return state().planning.filter(day =>
+
+            day.date < currentDate ||
+
+            hasActivity(day)
+
+        );
+
+    }
+
+    /* =================================================
+       GERAR PLANEJAMENTO
+    ================================================= */
+
+    function generatePlan(days = HORIZON) {
+
+        if (!DS.activeSubjects().length) {
+
+            DS.notify(
+                "Cadastre e ative pelo menos uma disciplina.",
+                "error"
+            );
+
+            return false;
+
+        }
+
+        const start = [
+
+            DS.today(),
+
+            state().settings.startDate
+
+        ].sort().pop();
+
+        const preserved = protectedDays();
+
+        const plan = [...preserved];
+
+        const usedDates = new Set(
+            preserved.map(day => day.date)
+        );
+
+        const scheduledSimulations =
+            DS.simulationSchedule()
+                .filter(item => item.date >= start);
+
+        let simulationQueue = [];
+
+        for (let index = 0; index < days; index++) {
+
+            const date = DS.addDays(start, index);
+
+            const minutes = DS.getAvailableMinutes(
+                date
+            );
+
+            const due = scheduledSimulations.filter(
+                item => item.date === date
+            );
+
+            simulationQueue.push(...due);
+
+            if (usedDates.has(date)) {
+
+                const existing = preserved.find(
+                    day => day.date === date
+                );
+
+                if (
+                    existing?.type === "simulation" &&
+                    simulationQueue.length
+                ) {
+                    simulationQueue.shift();
+                }
+
+                continue;
+
+            }
+
+            if (minutes < 120) {
+
+                plan.push(
+                    createRestDay(date, minutes)
+                );
+
+                continue;
+
+            }
+
+            if (simulationQueue.length) {
+
+                const scheduled =
+                    simulationQueue.shift();
+
+                const simulation = createSimulationDay(
+                    date,
+                    minutes
+                );
+
+                simulation.originalDate =
+                    scheduled.date;
+
+                plan.push(simulation);
+
+                continue;
+
+            }
+
+            const subject = chooseSubject(date, plan);
+
+            if (!subject) {
+
+                plan.push(
+                    createRestDay(date, minutes)
+                );
+
+                continue;
+
+            }
+
+            plan.push(
+
+                createStudyDay(
+                    date,
+                    subject,
+                    minutes,
+                    plan
+                )
+
+            );
+
+        }
+
+        state().planning = plan.sort(
+            (a, b) => a.date.localeCompare(b.date)
+        );
+
+        return DS.commit(
+            `Planejamento de ${days} dias gerado.`
+        );
+
+    }
+
+    /* =================================================
+       REPROGRAMAR PENDÊNCIAS
+    ================================================= */
+
+    function reschedulePending() {
+
+        const currentDate = DS.today();
+
+        const pending = state().planning
+
+            .filter(day => day.date < currentDate)
+
+            .flatMap(day => day.tasks || [])
+
+            .filter(task =>
+
+                task.completed !== true &&
+
+                task.status !== "rescheduled" &&
+
+                task.status !== "cancelled"
+
+            );
+
+        if (!pending.length) {
+
+            DS.notify(
+                "Nenhuma tarefa anterior pendente."
+            );
+
+            return;
+
+        }
+
+        const confirmed = confirm(
+
+            `Existem ${pending.length} tarefas pendentes. ` +
+
+            "Deseja recalcular o planejamento futuro, " +
+
+            "preservando o histórico e retomando os " +
+
+            "conteúdos ainda não concluídos?"
+
+        );
+
+        if (!confirmed) return;
+
+        /*
+           Nesta versão, as pendências permanecem
+           registradas no histórico.
+
+           A retomada dos PDFs usa lastPage e completed.
+           O remanejamento individual de tarefas será
+           implementado no módulo study.js.
+        */
+
+        generatePlan(HORIZON);
+
+    }
+
+    /* =================================================
+       RENDERIZAÇÃO DAS TAREFAS
+    ================================================= */
+
+    function renderTaskDetails(task) {
+
+        let html = "";
+
+        if (task.contents?.length) {
+
+            html += `
+
+                <ul>
+
+                    ${task.contents.map(content => `
+
+                        <li>
+
+                            <strong>
+                                ${escape(content.title)}
+                            </strong>
+
+                            ${
+                                content.subtitle
+                                    ? " — " +
+                                      escape(content.subtitle)
+                                    : ""
+                            }
+
+                            <br>
+
+                            Páginas:
+                            ${content.startPage}
+                            a ${content.endPage}
+
+                        </li>
+
+                    `).join("")}
+
+                </ul>
+
+            `;
+
+        }
+
+        if (task.articles?.length) {
+
+            html += `
+
+                <ul>
+
+                    ${task.articles.map(item => `
+
+                        <li>
+
+                            ${escape(item.law)}
+
+                            — ${escape(item.articles)}
+
+                        </li>
+
+                    `).join("")}
+
+                </ul>
+
+            `;
+
+        }
+
+        if (
+            !task.contents?.length &&
+            !task.articles?.length &&
+            task.topics?.length
+        ) {
+
+            html += `
+
+                <p>
+
+                    Assuntos:
+
+                    ${task.topics.map(escape).join("; ")}
+
+                </p>
+
+            `;
+
+        }
+
+        return html;
+
+    }
+
+    /* =================================================
+       PLANEJAMENTO VISUAL
+    ================================================= */
+
+    let visibleDays = 7;
+
+    function renderPlanning() {
+
+        const container = $("weekly-planning");
+
+        if (!container) return;
+
+        const plan = state().planning.filter(
+            day => day.date >= DS.today()
+        );
+
+        if (!plan.length) {
+
+            container.innerHTML = `
+
+                <div class="empty-state">
+
+                    Gere seu planejamento inteligente.
+
+                </div>
+
+            `;
+
+            return;
+
+        }
+
+        const shown = plan.slice(0, visibleDays);
+
+        container.innerHTML = `
+
+            <div class="section-header">
+
+                <h3>Planejamento de estudos</h3>
+
+                <span class="badge gold">
+
+                    ${plan.length} dias programados
+
+                </span>
+
+            </div>
+
+            <div class="card-actions">
+
+                <button
+                    class="secondary-button"
+                    data-plan-view="7">
+
+                    Próximos 7 dias
+
+                </button>
+
+                <button
+                    class="secondary-button"
+                    data-plan-view="15">
+
+                    Próximos 15 dias
+
+                </button>
+
+                <button
+                    class="secondary-button"
+                    data-plan-view="30">
+
+                    Próximos 30 dias
+
+                </button>
+
+            </div>
+
+            ${shown.map(day => `
+
+                <article class="planning-day ${
+                    day.type === "rest"
+                        ? "rest-day"
+                        : day.type === "simulation"
+                            ? "simulation-day"
+                            : ""
+                }">
+
+                    <div class="day-header">
+
+                        <span class="day-date">
+
+                            ${DS.formatDate(day.date)}
+
+                        </span>
+
+                        <span class="day-hours">
+
+                            ${DS.formatMinutes(
+                                day.availableMinutes
+                            )}
+
+                        </span>
+
+                    </div>
+
+                    <h3>
+
+                        ${escape(
+                            day.subjectId
+                                ? DS.subjectName(day.subjectId)
+                                : day.subjectName
+                        )}
+
+                    </h3>
+
+                    ${day.tasks.map(task => `
+
+                        <div class="content-card mb-10">
+
+                            <div class="section-header">
+
+                                <strong>
+                                    ${escape(task.title)}
+                                </strong>
+
+                                <span class="task-duration">
+
+                                    ${DS.formatMinutes(
+                                        task.plannedMinutes
+                                    )}
+
+                                </span>
+
+                            </div>
+
+                            <p>
+                                ${escape(task.description)}
+                            </p>
+
+                            ${renderTaskDetails(task)}
+
+                            <span class="badge ${
+                                task.completed
+                                    ? "success"
+                                    : "warning"
+                            }">
+
+                                ${
+                                    task.completed
+                                        ? "Finalizada"
+                                        : "Pendente"
+                                }
+
+                            </span>
+
+                        </div>
+
+                    `).join("")}
+
+                </article>
+
+            `).join("")}
+
+        `;
+
+    }
+
+    /* =================================================
+       MISSÃO DO DIA — VISUALIZAÇÃO INICIAL
+    ================================================= */
+
+    function getDay(date = DS.today()) {
+
+        return state().planning.find(
+            day => day.date === date
+        ) || null;
+
+    }
+
+    function renderDailyPreview() {
+
+        /*
+           O módulo study.js assumirá esta renderização
+           quando for instalado.
+        */
+
+        if (window.DeltaDailyStudy) return;
+
+        const day = getDay();
+
+        if (!day) {
+
+            DS.setText(
+                "daily-subject",
+                "Nenhuma disciplina programada"
+            );
+
+            DS.setHTML(
+
+                "daily-tasks",
+
+                `<p>Gere seu planejamento para começar.</p>`
+
+            );
+
+            return;
+
+        }
+
+        DS.setText(
+
+            "daily-subject",
+
+            day.subjectId
+                ? DS.subjectName(day.subjectId)
+                : day.subjectName
+
+        );
+
+        const tasks = day.tasks || [];
+
+        const completed = tasks.filter(
+            task => task.completed
+        ).length;
+
+        const progress = DS.percentage(
+            completed,
+            tasks.length
+        );
+
+        DS.setText(
+            "daily-progress-text",
+            DS.formatPercentage(progress)
+        );
+
+        if ($("daily-progress-bar")) {
+
+            $("daily-progress-bar").style.width =
+                progress + "%";
+
+        }
+
+        DS.setHTML(
+
+            "daily-tasks",
+
+            tasks.length
+
+                ? tasks.map(task => `
+
+                    <article class="task-card task-${
+                        escape(task.type)
+                    }">
+
+                        <div class="task-header">
+
+                            <h3>
+                                ${escape(task.title)}
+                            </h3>
+
+                            <span class="task-duration">
+
+                                ${DS.formatMinutes(
+                                    task.plannedMinutes
+                                )}
+
+                            </span>
+
+                        </div>
+
+                        <p>
+                            ${escape(task.description)}
+                        </p>
+
+                        ${renderTaskDetails(task)}
+
+                        <label class="task-checkbox">
+
+                            <input
+                                type="checkbox"
+                                ${task.completed ? "checked" : ""}
+                                disabled>
+
+                            <span>
+
+                                Marcar tarefa como finalizada
+
+                            </span>
+
+                        </label>
+
+                        <small>
+
+                            Controle manual disponível
+                            no próximo módulo.
+
+                        </small>
+
+                    </article>
+
+                `).join("")
+
+                : `<p>Dia reservado para descanso.</p>`
+
+        );
+
+    }
+
+    /* =================================================
+       DISPONIBILIDADE POR DATA ESPECÍFICA
+    ================================================= */
+
+    function renderOverrides() {
+
+        const form = $("settings-form");
+
+        if (!form) return;
+
+        if (!$("date-overrides-panel")) {
+
+            const panel = document.createElement(
+                "div"
+            );
+
+            panel.id = "date-overrides-panel";
+
+            panel.className = "content-card";
+
+            panel.innerHTML = `
+
+                <h3>Disponibilidade por data</h3>
+
+                <p>
+
+                    Ajuste dias específicos conforme
+                    sua escala de serviço.
+
+                </p>
+
+                <label for="override-date">
+
+                    Data
+
+                </label>
+
+                <input
+                    id="override-date"
+                    type="date"
+                    value="${DS.today()}">
+
+                <label for="override-hours">
+
+                    Horas disponíveis
+
+                </label>
+
+                <input
+                    id="override-hours"
+                    type="number"
+                    min="0"
+                    max="24"
+                    step="0.5"
+                    value="4">
+
+                <div class="card-actions">
+
+                    <button
+                        id="save-override"
+                        type="button"
+                        class="primary-button">
+
+                        Salvar disponibilidade
+
+                    </button>
+
+                </div>
+
+                <div id="overrides-list"></div>
+
+            `;
+
+            form.insertAdjacentElement(
+                "afterend",
+                panel
+            );
+
+            $("save-override").addEventListener(
+
+                "click",
+
+                () => {
+
+                    const date = $("override-date").value;
+
+                    const raw = $("override-hours").value;
+
+                    const hours = Number(raw);
+
+                    if (
+
+                        !date ||
+
+                        date < DS.today() ||
+
+                        raw === "" ||
+
+                        !Number.isFinite(hours) ||
+
+                        hours < 0 ||
+
+                        hours > 24 ||
+
+                        (hours > 0 && hours < 2)
+
+                    ) {
+
+                        DS.notify(
+
+                            "Informe uma data válida e 0 ou pelo menos 2 horas.",
+
+                            "error"
+
+                        );
+
+                        return;
+
+                    }
+
+                    state().settings.dateOverrides ||= {};
+
+                    state().settings.dateOverrides[date] =
+                        hours;
+
+                    DS.commit(
+                        "Disponibilidade específica salva. Gere novamente o planejamento."
+                    );
+
+                }
+
+            );
+
+            $("overrides-list").addEventListener(
+
+                "click",
+
+                event => {
+
+                    const button = event.target.closest(
+                        "[data-remove-override]"
+                    );
+
+                    if (!button) return;
+
+                    delete state().settings.dateOverrides[
+                        button.dataset.removeOverride
+                    ];
+
+                    DS.commit(
+                        "Disponibilidade específica removida."
+                    );
+
+                }
+
+            );
+
+        }
+
+        const entries = Object.entries(
+            state().settings.dateOverrides || {}
+        ).sort(([a], [b]) => a.localeCompare(b));
+
+        DS.setHTML(
+
+            "overrides-list",
+
+            entries.map(([date, hours]) => `
+
+                <div class="content-card mt-10">
+
+                    <div class="section-header">
+
+                        <span>
+
+                            ${DS.formatDate(date)}
+
+                            — ${escape(hours)}h
+
+                        </span>
+
+                        <button
+                            type="button"
+                            class="danger-button"
+                            data-remove-override="${escape(date)}">
+
+                            Remover
+
+                        </button>
+
+                    </div>
+
+                </div>
+
+            `).join("")
+
+        );
+
+    }
+
+    /* =================================================
+       METAS POR DISCIPLINA
+    ================================================= */
+
+    function renderSubjectTargets() {
+
+        const cards = document.querySelectorAll(
+            "#subjects-list .subject-card"
+        );
+
+        cards.forEach(card => {
+
+            if (card.querySelector("[data-target-id]")) {
+                return;
+            }
+
+            const edit = card.querySelector(
+                '[data-subject-action="edit"]'
+            );
+
+            if (!edit) return;
+
+            const subject = state().subjects.find(
+                item => item.id === edit.dataset.id
+            );
+
+            if (!subject) return;
+
+            const element = document.createElement(
+                "div"
+            );
+
+            element.className = "card-actions";
+
+            element.innerHTML = `
+
+                <p>
+
+                    Meta semanal:
+
+                    ${
+                        subject.targetMinutes > 0
+
+                            ? DS.formatMinutes(
+                                subject.targetMinutes
+                            )
+
+                            : "Distribuição automática"
+
+                    }
+
+                </p>
+
+                <button
+                    class="secondary-button"
+                    data-target-id="${escape(subject.id)}">
+
+                    Definir meta de horas
+
+                </button>
+
+            `;
+
+            card.appendChild(element);
+
+        });
+
+    }
+
+    function initSubjectTargets() {
+
+        $("subjects-list")?.addEventListener(
+
+            "click",
+
+            event => {
+
+                const button = event.target.closest(
+                    "[data-target-id]"
+                );
+
+                if (!button) return;
+
+                const subject = state().subjects.find(
+                    item =>
+                        item.id === button.dataset.targetId
+                );
+
+                if (!subject) return;
+
+                const result = prompt(
+
+                    "Meta semanal em horas. " +
+                    "Digite 0 para distribuição automática.",
+
+                    Number(subject.targetMinutes || 0) / 60
+
+                );
+
+                if (result === null) return;
+
+                const hours = Number(result);
+
+                if (
+
+                    result.trim() === "" ||
+
+                    !Number.isFinite(hours) ||
+
+                    hours < 0 ||
+
+                    hours > 168
+
+                ) {
+
+                    DS.notify("Meta inválida.", "error");
+
+                    return;
+
+                }
+
+                subject.targetMinutes = hours > 0
+
+                    ? Math.round(hours * 60)
+
+                    : null;
+
+                DS.commit(
+                    "Meta da disciplina atualizada."
+                );
+
+            }
+
+        );
+
+    }
+
+    /* =================================================
+       INICIALIZAÇÃO
+    ================================================= */
+
+    function refresh() {
+
+        renderPlanning();
+
+        renderDailyPreview();
+
+        renderOverrides();
+
+        renderSubjectTargets();
+
+    }
+
+    function init() {
+
+        const generate = $("generate-plan");
+
+        const reschedule = $("reschedule-plan");
+
+        if (generate) {
+
+            generate.dataset.moduleReady = "true";
+
+            generate.addEventListener(
+
+                "click",
+
+                () => {
+
+                    if (
+
+                        state().planning.length &&
+
+                        !confirm(
+                            "Recalcular os próximos 30 dias?"
+                        )
+
+                    ) return;
+
+                    generatePlan(HORIZON);
+
+                }
+
+            );
+
+        }
+
+        if (reschedule) {
+
+            reschedule.dataset.moduleReady = "true";
+
+            reschedule.addEventListener(
+                "click",
+                reschedulePending
+            );
+
+        }
+
+        $("weekly-planning")?.addEventListener(
+
+            "click",
+
+            event => {
+
+                const button = event.target.closest(
+                    "[data-plan-view]"
+                );
+
+                if (!button) return;
+
+                visibleDays = Number(
+                    button.dataset.planView
+                );
+
+                renderPlanning();
+
+            }
+
+        );
+
+        initSubjectTargets();
+
+        document.addEventListener(
+            "delta:updated",
+            refresh
+        );
+
+        document.addEventListener(
+
+            "delta:page",
+
+            event => {
+
+                if (
+                    [
+                        "planning",
+                        "daily",
+                        "settings",
+                        "subjects"
+                    ].includes(event.detail.page)
+                ) {
+
+                    refresh();
+
+                }
+
+            }
+
+        );
+
+        refresh();
+
+        console.log(
+            "DELTA STUDY — Planejamento inteligente carregado."
+        );
+
+    }
+
+    return {
+
+        init,
+
+        generatePlan,
+
+        reschedulePending,
+
+        chooseSubject,
+
+        scoreSubject,
+
+        distributeMinutes,
+
+        selectTheory,
+
+        selectLegislation,
+
+        getDay,
+
+        renderPlanning,
+
+        renderDailyPreview,
+
+        refresh,
+
+        WEIGHTS
+
+    };
+
+})();
+
+window.DeltaPlanner = DeltaPlanner;
+
+document.addEventListener(
+
+    "delta:ready",
+
+    () => DeltaPlanner.init()
+
+);
+
+/* =====================================================
+   FIM DO PLANNER.JS
+===================================================== */
