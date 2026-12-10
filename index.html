@@ -1,0 +1,782 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#101722">
+
+    <title>Delta Study | Inteligência aplicada à aprovação</title>
+
+    <link rel="stylesheet" href="style.css">
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
+    <script src="app.js" defer></script>
+</head>
+
+<body>
+
+<div class="app-container">
+
+    <!-- MENU LATERAL -->
+
+    <aside class="sidebar" id="sidebar">
+
+        <div class="brand">
+            <div class="brand-logo">Δ</div>
+            <h1>DELTA STUDY</h1>
+            <p>Inteligência aplicada à aprovação</p>
+        </div>
+
+        <nav class="navigation" aria-label="Menu principal">
+
+            <p class="menu-title">PRINCIPAL</p>
+
+            <button class="nav-item active" data-page="dashboard">
+                ▦ Visão geral
+            </button>
+
+            <button class="nav-item" data-page="planning">
+                ▣ Meu planejamento
+            </button>
+
+            <button class="nav-item" data-page="daily">
+                ✓ Missão do dia
+            </button>
+
+            <p class="menu-title">ESTUDOS</p>
+
+            <button class="nav-item" data-page="subjects">
+                ◈ Disciplinas
+            </button>
+
+            <button class="nav-item" data-page="materials">
+                ▤ Materiais de estudo
+            </button>
+
+            <button class="nav-item" data-page="legislation">
+                § Lei seca
+            </button>
+
+            <button class="nav-item" data-page="jurisprudence">
+                ⚖ Delta Juris
+            </button>
+
+            <button class="nav-item" data-page="questions">
+                ? Questões
+            </button>
+
+            <button class="nav-item" data-page="simulations">
+                ▧ Simulados
+            </button>
+
+            <button class="nav-item" data-page="reviews">
+                ↻ Revisões
+            </button>
+
+            <p class="menu-title">ACOMPANHAMENTO</p>
+
+            <button class="nav-item" data-page="performance">
+                ▥ Desempenho
+            </button>
+
+            <button class="nav-item" data-page="reports">
+                ▤ Relatórios
+            </button>
+
+            <button class="nav-item" data-page="mentor">
+                ✦ Mentor inteligente
+            </button>
+
+            <button class="nav-item" data-page="settings">
+                ⚙ Configurações
+            </button>
+
+        </nav>
+
+        <div class="sidebar-footer">
+            <p>DELTA STUDY</p>
+            <small>Versão 1.0</small>
+        </div>
+
+    </aside>
+
+    <!-- CONTEÚDO PRINCIPAL -->
+
+    <main class="main-content">
+
+        <header class="topbar">
+
+            <button id="menu-toggle" aria-label="Abrir menu">
+                ☰
+            </button>
+
+            <div>
+                <h2 id="page-title">Visão geral</h2>
+                <span id="current-date"></span>
+            </div>
+
+            <div class="user-profile">
+                <span class="user-avatar">A</span>
+                <span>Anderson</span>
+            </div>
+
+        </header>
+
+        <!-- DASHBOARD -->
+
+        <section id="dashboard" class="page active">
+
+            <div class="welcome-banner">
+
+                <div>
+                    <span class="eyebrow">PROJETO APROVAÇÃO</span>
+                    <h2>Bem-vindo, Anderson!</h2>
+                    <p id="motivational-quote">
+                        A obsessão vence o talento.
+                    </p>
+                </div>
+
+                <button class="primary-button" data-page="daily">
+                    Iniciar estudo
+                </button>
+
+            </div>
+
+            <div class="stats-grid">
+
+                <article class="stat-card">
+                    <span>Horas estudadas</span>
+                    <h3 id="total-hours">0h 00min</h3>
+                    <small>Tempo efetivamente registrado</small>
+                </article>
+
+                <article class="stat-card">
+                    <span>Meta semanal</span>
+                    <h3 id="weekly-goal">27h</h3>
+                    <small>Carga horária planejada</small>
+                </article>
+
+                <article class="stat-card">
+                    <span>Questões resolvidas</span>
+                    <h3 id="total-questions">0</h3>
+                    <small>Total acumulado</small>
+                </article>
+
+                <article class="stat-card">
+                    <span>Aproveitamento</span>
+                    <h3 id="accuracy">—</h3>
+                    <small>Percentual de acertos</small>
+                </article>
+
+                <article class="stat-card">
+                    <span>Conteúdos finalizados</span>
+                    <h3 id="completed-contents">0</h3>
+                    <small>Confirmados manualmente</small>
+                </article>
+
+                <article class="stat-card">
+                    <span>Progresso geral</span>
+                    <h3 id="overall-progress">—</h3>
+                    <small>Conteúdos cadastrados</small>
+                </article>
+
+                <article class="stat-card">
+                    <span>Dias estudados</span>
+                    <h3 id="study-days">0</h3>
+                    <small>Histórico de preparação</small>
+                </article>
+
+                <article class="stat-card">
+                    <span>Próximo simulado</span>
+                    <h3 id="next-simulation">—</h3>
+                    <small>Intervalo de 20 dias</small>
+                </article>
+
+            </div>
+
+            <div class="dashboard-grid">
+
+                <article class="panel">
+                    <h3>Desempenho semanal</h3>
+                    <canvas id="weekly-chart"></canvas>
+                </article>
+
+                <article class="panel">
+                    <h3>Distribuição dos estudos</h3>
+                    <canvas id="distribution-chart"></canvas>
+                </article>
+
+            </div>
+
+            <article class="panel">
+                <h3>Progresso por disciplina</h3>
+                <div id="subject-progress">
+                    <p>Nenhuma disciplina cadastrada.</p>
+                </div>
+            </article>
+
+            <article class="panel">
+                <h3>Próximas atividades</h3>
+                <div id="upcoming-activities">
+                    <p>Planejamento ainda não gerado.</p>
+                </div>
+            </article>
+
+            <article class="panel mentor-panel">
+                <h3>✦ Mentor inteligente</h3>
+                <p id="mentor-message">
+                    Configure sua disponibilidade e cadastre os
+                    materiais para iniciar o planejamento.
+                </p>
+            </article>
+
+        </section>
+
+        <!-- PLANEJAMENTO -->
+
+        <section id="planning" class="page">
+
+            <article class="panel">
+                <h2>Meu planejamento</h2>
+                <p>
+                    Planejamento automático de uma disciplina
+                    por dia, conforme sua disponibilidade.
+                </p>
+
+                <button id="generate-plan" class="primary-button">
+                    Gerar planejamento inteligente
+                </button>
+
+                <button id="reschedule-plan" class="secondary-button">
+                    Reprogramar pendências
+                </button>
+
+                <div id="weekly-planning"></div>
+            </article>
+
+        </section>
+
+        <!-- MISSÃO DO DIA -->
+
+        <section id="daily" class="page">
+
+            <article class="panel">
+
+                <h2>Missão do dia</h2>
+
+                <p id="daily-date"></p>
+
+                <h3 id="daily-subject">
+                    Nenhuma disciplina programada
+                </h3>
+
+                <div class="daily-progress">
+                    <span id="daily-progress-text">0%</span>
+
+                    <div class="progress-track">
+                        <div id="daily-progress-bar"
+                             class="progress-fill"></div>
+                    </div>
+                </div>
+
+                <div id="daily-tasks">
+                    <p>Gere seu planejamento para começar.</p>
+                </div>
+
+            </article>
+
+            <article class="panel">
+
+                <h3>Cronômetro de estudos</h3>
+
+                <div id="study-timer">00:00:00</div>
+
+                <button id="timer-start" class="primary-button">
+                    Iniciar
+                </button>
+
+                <button id="timer-pause" class="secondary-button">
+                    Pausar
+                </button>
+
+                <button id="timer-reset" class="secondary-button">
+                    Zerar
+                </button>
+
+                <p>
+                    O cronômetro não finaliza tarefas automaticamente.
+                </p>
+
+            </article>
+
+        </section>
+
+        <!-- DISCIPLINAS -->
+
+        <section id="subjects" class="page">
+
+            <article class="panel">
+
+                <h2>Minhas disciplinas</h2>
+
+                <p>
+                    Selecione as disciplinas disponíveis para que
+                    o planejamento inteligente organize o ciclo.
+                </p>
+
+                <form id="subject-form">
+
+                    <label for="subject-name">Nome da disciplina</label>
+
+                    <input id="subject-name"
+                           type="text"
+                           placeholder="Ex.: Direito Penal"
+                           required>
+
+                    <label for="subject-priority">Prioridade</label>
+
+                    <select id="subject-priority">
+                        <option value="1">Baixa</option>
+                        <option value="2" selected>Normal</option>
+                        <option value="3">Alta</option>
+                        <option value="4">Muito alta</option>
+                    </select>
+
+                    <button type="submit" class="primary-button">
+                        Adicionar disciplina
+                    </button>
+
+                </form>
+
+                <div id="subjects-list"></div>
+
+            </article>
+
+        </section>
+
+        <!-- MATERIAIS -->
+
+        <section id="materials" class="page">
+
+            <article class="panel">
+
+                <h2>Materiais de estudo</h2>
+
+                <p>
+                    Biblioteca de PDFs, títulos, subtítulos,
+                    capítulos e páginas.
+                </p>
+
+                <div id="materials-list">
+                    <p>Nenhum material cadastrado.</p>
+                </div>
+
+            </article>
+
+        </section>
+
+        <!-- LEI SECA -->
+
+        <section id="legislation" class="page">
+
+            <article class="panel">
+
+                <h2>Lei seca</h2>
+
+                <p>
+                    Legislação e artigos vinculados aos conteúdos
+                    programados para cada disciplina.
+                </p>
+
+                <div id="legislation-list"></div>
+
+            </article>
+
+        </section>
+
+        <!-- DELTA JURIS -->
+
+        <section id="jurisprudence" class="page">
+
+            <article class="panel">
+
+                <h2>Delta Juris</h2>
+
+                <p>Meta diária: 1 hora de jurisprudência.</p>
+
+                <p>
+                    Estude jurisprudências e súmulas relacionadas
+                    à disciplina programada para o dia.
+                </p>
+
+                <div id="jurisprudence-topics"></div>
+
+                <a id="delta-juris-link"
+                   class="primary-button"
+                   target="_blank"
+                   rel="noopener noreferrer"
+                   hidden>
+                    Acessar Delta Juris
+                </a>
+
+            </article>
+
+        </section>
+
+        <!-- QUESTÕES -->
+
+        <section id="questions" class="page">
+
+            <article class="panel">
+
+                <h2>Controle de questões</h2>
+
+                <p>
+                    Meta diária: 1 hora de resolução e correção.
+                    Questões de qualquer banca examinadora.
+                </p>
+
+                <form id="questions-form">
+
+                    <label for="question-date">Data</label>
+                    <input type="date" id="question-date" required>
+
+                    <label for="question-subject">Disciplina</label>
+                    <select id="question-subject" required></select>
+
+                    <label for="question-topic">Assunto</label>
+                    <input type="text" id="question-topic" required>
+
+                    <label for="question-bank">Banca (opcional)</label>
+                    <input type="text" id="question-bank">
+
+                    <label for="correct-questions">Acertos</label>
+                    <input type="number"
+                           id="correct-questions"
+                           min="0" value="0" required>
+
+                    <label for="wrong-questions">Erros</label>
+                    <input type="number"
+                           id="wrong-questions"
+                           min="0" value="0" required>
+
+                    <label for="question-minutes">Tempo estudado (min)</label>
+                    <input type="number"
+                           id="question-minutes"
+                           min="0" required>
+
+                    <button type="submit" class="primary-button">
+                        Registrar desempenho
+                    </button>
+
+                </form>
+
+                <div id="questions-history"></div>
+
+            </article>
+
+        </section>
+
+        <!-- SIMULADOS -->
+
+        <section id="simulations" class="page">
+
+            <article class="panel">
+
+                <h2>Simulados de desempenho</h2>
+
+                <p>
+                    Avaliação programada a cada 20 dias.
+                </p>
+
+                <div id="simulation-calendar"></div>
+
+                <form id="simulation-form">
+
+                    <label for="simulation-date">Data</label>
+                    <input type="date" id="simulation-date" required>
+
+                    <label for="simulation-name">Nome do simulado</label>
+                    <input type="text" id="simulation-name" required>
+
+                    <label for="simulation-correct">Acertos</label>
+                    <input type="number"
+                           id="simulation-correct"
+                           min="0" required>
+
+                    <label for="simulation-wrong">Erros</label>
+                    <input type="number"
+                           id="simulation-wrong"
+                           min="0" required>
+
+                    <label for="simulation-blank">Em branco</label>
+                    <input type="number"
+                           id="simulation-blank"
+                           min="0" value="0">
+
+                    <label for="simulation-minutes">Tempo utilizado (min)</label>
+                    <input type="number"
+                           id="simulation-minutes"
+                           min="0" required>
+
+                    <label for="simulation-notes">Observações</label>
+                    <textarea id="simulation-notes"></textarea>
+
+                    <button type="submit" class="primary-button">
+                        Registrar simulado
+                    </button>
+
+                </form>
+
+                <canvas id="simulation-chart"></canvas>
+
+                <div id="simulation-history"></div>
+
+            </article>
+
+        </section>
+
+        <!-- REVISÕES -->
+
+        <section id="reviews" class="page">
+
+            <article class="panel">
+                <h2>Revisões programadas</h2>
+                <div id="reviews-list">
+                    <p>Nenhuma revisão programada.</p>
+                </div>
+            </article>
+
+        </section>
+
+        <!-- DESEMPENHO -->
+
+        <section id="performance" class="page">
+
+            <article class="panel">
+
+                <h2>Desempenho geral</h2>
+
+                <canvas id="performance-chart"></canvas>
+
+                <div id="performance-details"></div>
+
+            </article>
+
+        </section>
+
+        <!-- RELATÓRIOS -->
+
+        <section id="reports" class="page">
+
+            <article class="panel">
+
+                <h2>Relatórios de estudos</h2>
+
+                <p>
+                    Histórico baseado nas atividades efetivamente
+                    realizadas e registradas.
+                </p>
+
+                <form id="report-form">
+
+                    <label for="report-period">Período</label>
+
+                    <select id="report-period">
+                        <option value="weekly">Semanal</option>
+                        <option value="monthly" selected>Mensal</option>
+                        <option value="annual">Anual</option>
+                        <option value="custom">Personalizado</option>
+                    </select>
+
+                    <label for="report-start">Data inicial</label>
+                    <input type="date" id="report-start">
+
+                    <label for="report-end">Data final</label>
+                    <input type="date" id="report-end">
+
+                    <button type="submit" class="primary-button">
+                        Gerar relatório
+                    </button>
+
+                </form>
+
+                <div class="report-actions">
+
+                    <button id="export-pdf" class="secondary-button">
+                        Exportar PDF
+                    </button>
+
+                    <button id="export-excel" class="secondary-button">
+                        Exportar Excel
+                    </button>
+
+                    <button id="export-csv" class="secondary-button">
+                        Exportar CSV
+                    </button>
+
+                </div>
+
+                <div id="report-result"></div>
+
+            </article>
+
+        </section>
+
+        <!-- MENTOR INTELIGENTE -->
+
+        <section id="mentor" class="page">
+
+            <article class="panel">
+
+                <h2>✦ Mentor inteligente</h2>
+
+                <p>
+                    Análise da evolução, dificuldades, pendências
+                    e distribuição da carga horária.
+                </p>
+
+                <button id="analyze-performance" class="primary-button">
+                    Analisar minha preparação
+                </button>
+
+                <div id="mentor-analysis"></div>
+
+            </article>
+
+        </section>
+
+        <!-- CONFIGURAÇÕES -->
+
+        <section id="settings" class="page">
+
+            <article class="panel">
+
+                <h2>Configurações de estudo</h2>
+
+                <form id="settings-form">
+
+                    <label for="start-date">Início do planejamento</label>
+                    <input type="date" id="start-date" required>
+
+                    <h3>Disponibilidade semanal</h3>
+
+                    <div class="settings-grid">
+
+                        <label>
+                            Segunda-feira
+                            <input type="number" id="monday"
+                                   min="0" max="24" step="0.5" value="4">
+                        </label>
+
+                        <label>
+                            Terça-feira
+                            <input type="number" id="tuesday"
+                                   min="0" max="24" step="0.5" value="4">
+                        </label>
+
+                        <label>
+                            Quarta-feira
+                            <input type="number" id="wednesday"
+                                   min="0" max="24" step="0.5" value="4">
+                        </label>
+
+                        <label>
+                            Quinta-feira
+                            <input type="number" id="thursday"
+                                   min="0" max="24" step="0.5" value="4">
+                        </label>
+
+                        <label>
+                            Sexta-feira
+                            <input type="number" id="friday"
+                                   min="0" max="24" step="0.5" value="4">
+                        </label>
+
+                        <label>
+                            Sábado
+                            <input type="number" id="saturday"
+                                   min="0" max="24" step="0.5" value="4">
+                        </label>
+
+                        <label>
+                            Domingo
+                            <input type="number" id="sunday"
+                                   min="0" max="24" step="0.5" value="3">
+                        </label>
+
+                    </div>
+
+                    <h3>Metodologia de estudo</h3>
+
+                    <label for="subjects-per-day">Disciplinas por dia</label>
+                    <input id="subjects-per-day"
+                           type="number" value="1" readonly>
+
+                    <label for="jurisprudence-minutes">
+                        Jurisprudência diária (minutos)
+                    </label>
+
+                    <input id="jurisprudence-minutes"
+                           type="number" value="60" readonly>
+
+                    <label for="questions-minutes">
+                        Questões diárias (minutos)
+                    </label>
+
+                    <input id="questions-minutes"
+                           type="number" value="60" readonly>
+
+                    <label for="simulation-interval">
+                        Intervalo entre simulados (dias)
+                    </label>
+
+                    <input id="simulation-interval"
+                           type="number" min="1" value="20" required>
+
+                    <label for="reading-speed">
+                        Velocidade estimada de leitura (páginas/hora)
+                    </label>
+
+                    <input id="reading-speed"
+                           type="number" min="1" value="10" required>
+
+                    <label for="theory-percentage">
+                        Percentual do tempo restante para doutrina
+                    </label>
+
+                    <input id="theory-percentage"
+                           type="number" min="0" max="100" value="67">
+
+                    <label for="delta-juris-url">
+                        Endereço da plataforma Delta Juris
+                    </label>
+
+                    <input type="url"
+                           id="delta-juris-url"
+                           placeholder="https://...">
+
+                    <button type="submit" class="primary-button">
+                        Salvar configurações
+                    </button>
+
+                </form>
+
+            </article>
+
+        </section>
+
+        <footer class="main-footer">
+            <p>DELTA STUDY © 2026</p>
+            <small>Disciplina, estratégia e constância.</small>
+        </footer>
+
+    </main>
+
+</div>
+
+<div id="notification" role="status" aria-live="polite"></div>
+
+</body>
+</html>
