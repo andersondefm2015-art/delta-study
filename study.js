@@ -1,8 +1,8 @@
 
 /* =====================================================
-   DELTA STUDY 1.0
+   DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
-   study.js
+   CORREÇÃO DA CONCLUSÃO MANUAL
 ===================================================== */
 
 "use strict";
@@ -13,9 +13,10 @@ const DeltaDailyStudy = (() => {
     const DP = window.DeltaPlanner;
 
     const $ = id => document.getElementById(id);
-    const esc = value => DS.escapeHTML(value);
+    const esc = value => DS.escapeHTML(value ?? "");
 
     let selectedDate = null;
+    let initialized = false;
 
     function state() {
         return DS.getState();
@@ -35,44 +36,16 @@ const DeltaDailyStudy = (() => {
         );
     }
 
-    /* =================================================
-       STATUS DAS ATIVIDADES
-    ================================================= */
+    function formatMinutes(minutes) {
 
-    function statusLabel(task) {
+        minutes = Math.max(
+            0, Number(minutes) || 0
+        );
 
-        if (task.completed) return "Finalizada";
-
-        if (task.status === "partial") {
-            return "Parcialmente estudada";
-        }
-
-        if (task.status === "in-progress") {
-            return "Em andamento";
-        }
-
-        if (currentDate() < DS.today()) {
-            return "Pendente em atraso";
-        }
-
-        return "Pendente";
-    }
-
-    function statusClass(task) {
-
-        if (task.completed) {
-            return "status-completed";
-        }
-
-        if (task.status === "partial") {
-            return "status-partial";
-        }
-
-        if (currentDate() < DS.today()) {
-            return "status-overdue";
-        }
-
-        return "status-pending";
+        return Math.floor(minutes / 60) +
+            "h " +
+            String(minutes % 60).padStart(2, "0") +
+            "min";
     }
 
     /* =================================================
@@ -81,26 +54,18 @@ const DeltaDailyStudy = (() => {
 
     function externalMinutes(day, task) {
 
-        if (
-            !["questions", "simulation"].includes(
-                task.type
-            )
-        ) return 0;
+        if (!["questions", "simulation"]
+            .includes(task.type)) return 0;
 
         return state().studyLogs
             .filter(log =>
-
                 log.date === day.date &&
-
                 log.type === task.type &&
-
-                log.taskId !== task.id &&
-
+                !log.taskId &&
                 (
                     task.type === "simulation" ||
                     log.subjectId === day.subjectId
                 )
-
             )
             .reduce(
                 (sum, log) =>
@@ -111,27 +76,27 @@ const DeltaDailyStudy = (() => {
 
     function syncTaskLog(day, task) {
 
-        state().studyLogs =
-            state().studyLogs.filter(
-                log => log.taskId !== task.id
-            );
+        const logs = state().studyLogs;
 
-        const external = externalMinutes(day, task);
+        const previous = logs.find(
+            log => log.taskId === task.id
+        );
 
         const minutes = Math.max(
-
             0,
-
             Number(task.actualMinutes || 0) -
-            external
+            externalMinutes(day, task)
+        );
 
+        state().studyLogs = logs.filter(
+            log => log.taskId !== task.id
         );
 
         if (minutes <= 0) return;
 
         state().studyLogs.push({
 
-            id: DS.uid(),
+            id: previous?.id || DS.uid(),
 
             taskId: task.id,
 
@@ -156,14 +121,7 @@ const DeltaDailyStudy = (() => {
 
             (day.tasks || []).forEach(task => {
 
-                if (
-                    ["questions", "simulation"]
-                        .includes(task.type)
-                ) {
-
-                    syncTaskLog(day, task);
-
-                }
+                syncTaskLog(day, task);
 
             });
 
@@ -173,21 +131,16 @@ const DeltaDailyStudy = (() => {
     function totalDayMinutes(date) {
 
         return state().studyLogs
-
             .filter(log => log.date === date)
-
             .reduce(
-
                 (sum, log) =>
                     sum + Number(log.minutes || 0),
-
                 0
-
             );
     }
 
     /* =================================================
-       PROGRESSO REAL DOS PDFs
+       PROGRESSO DOS CONTEÚDOS
     ================================================= */
 
     function rebuildContentProgress() {
@@ -226,26 +179,16 @@ const DeltaDailyStudy = (() => {
             const ranges = [];
 
             const initial = Math.min(
-
                 end,
-
-                Math.max(
-                    start - 1,
-                    content.initialLastPage
-                )
-
+                Number(content.initialLastPage)
             );
 
             if (initial >= start) {
-
                 ranges.push([start, initial]);
-
             }
 
             if (content.initialCompleted) {
-
                 ranges.push([start, end]);
-
             }
 
             state().planning.forEach(day => {
@@ -256,9 +199,7 @@ const DeltaDailyStudy = (() => {
 
                     (task.readingProgress || [])
                         .filter(item =>
-
                             item.contentId === content.id
-
                         )
                         .forEach(item => {
 
@@ -277,9 +218,7 @@ const DeltaDailyStudy = (() => {
                                 Number.isFinite(last) &&
                                 last >= first
                             ) {
-
                                 ranges.push([first, last]);
-
                             }
 
                         });
@@ -308,6 +247,292 @@ const DeltaDailyStudy = (() => {
     }
 
     /* =================================================
+       STATUS
+    ================================================= */
+
+    function statusLabel(task) {
+
+        if (task.completed === true) {
+            return "Finalizada";
+        }
+
+        if (task.status === "partial") {
+            return "Parcialmente estudada";
+        }
+
+        if (currentDate() < DS.today()) {
+            return "Pendente em atraso";
+        }
+
+        return "Pendente";
+    }
+
+    function statusClass(task) {
+
+        if (task.completed === true) {
+            return "status-completed";
+        }
+
+        if (task.status === "partial") {
+            return "status-partial";
+        }
+
+        if (currentDate() < DS.today()) {
+            return "status-overdue";
+        }
+
+        return "status-pending";
+    }
+
+    function hasProgress(task) {
+
+        return Number(task.actualMinutes || 0) > 0 ||
+
+            (task.readingProgress || []).some(
+                item => item.lastPage >= item.startPage
+            );
+    }
+
+    /* =================================================
+       CONCLUSÃO MANUAL IMEDIATA
+    ================================================= */
+
+    function setTaskCompleted(taskId, completed) {
+
+        const day = getDay();
+        const task = getTask(taskId);
+
+        if (!day || !task) return false;
+
+        if (day.date > DS.today()) {
+
+            DS.notify(
+                "Não é possível finalizar uma tarefa futura.",
+                "error"
+            );
+
+            return false;
+        }
+
+        task.completed = Boolean(completed);
+
+        task.completedAt = completed
+            ? task.completedAt ||
+                new Date().toISOString()
+            : null;
+
+        task.status = completed
+
+            ? "completed"
+
+            : hasProgress(task) ||
+              externalMinutes(day, task) > 0
+
+                ? "partial"
+
+                : "pending";
+
+        task.updatedAt = new Date().toISOString();
+
+        syncTaskLog(day, task);
+
+        return DS.commit(
+
+            completed
+
+                ? "Tarefa finalizada com sucesso!"
+
+                : "Tarefa reaberta com sucesso."
+
+        );
+    }
+
+    /* =================================================
+       LEITURA DOS CAMPOS DO FORMULÁRIO
+    ================================================= */
+
+    function readFields(card, task, day) {
+
+        const timeInput = card.querySelector(
+            "[data-actual-minutes]"
+        );
+
+        const raw = timeInput.value;
+
+        const minutes = raw === ""
+            ? 0
+            : Number(raw);
+
+        if (
+            !Number.isInteger(minutes) ||
+            minutes < 0 ||
+            minutes > 1440
+        ) {
+
+            return {
+                valid: false,
+                message: "Informe um tempo válido."
+            };
+        }
+
+        const external = externalMinutes(day, task);
+
+        if (minutes < external) {
+
+            return {
+                valid: false,
+                message:
+                    "O tempo informado é inferior ao " +
+                    "já registrado nas questões ou simulados."
+            };
+        }
+
+        const notes = card.querySelector(
+            "[data-task-notes]"
+        ).value.trim();
+
+        const readingProgress = [];
+
+        let invalid = false;
+
+        card.querySelectorAll("[data-reading-index]")
+            .forEach(input => {
+
+                const content = task.contents[
+                    Number(input.dataset.readingIndex)
+                ];
+
+                if (!content) return;
+
+                const first = Number(
+                    content.startPage
+                );
+
+                const last = Number(
+                    content.endPage
+                );
+
+                const page = input.value === ""
+
+                    ? first - 1
+
+                    : Number(input.value);
+
+                if (
+                    !Number.isInteger(page) ||
+                    page < first - 1 ||
+                    page > last
+                ) {
+
+                    invalid = true;
+                    return;
+
+                }
+
+                readingProgress.push({
+
+                    contentId: content.contentId,
+
+                    startPage: first,
+
+                    lastPage: page
+
+                });
+
+            });
+
+        if (invalid) {
+
+            return {
+                valid: false,
+                message: "Confira as páginas informadas."
+            };
+        }
+
+        return {
+
+            valid: true,
+
+            minutes,
+
+            notes,
+
+            readingProgress
+
+        };
+    }
+
+    function applyFields(task, data) {
+
+        task.actualMinutes = data.minutes;
+
+        task.notes = data.notes;
+
+        task.readingProgress = data.readingProgress;
+
+        task.updatedAt = new Date().toISOString();
+
+    }
+
+    /* =================================================
+       SALVAR REGISTRO DE ESTUDO
+    ================================================= */
+
+    function saveTask(card, task, partial = false) {
+
+        const day = getDay();
+
+        if (!day || day.date > DS.today()) return;
+
+        const data = readFields(card, task, day);
+
+        if (!data.valid) {
+
+            DS.notify(data.message, "error");
+
+            return;
+        }
+
+        applyFields(task, data);
+
+        if (partial) {
+
+            task.completed = false;
+
+            task.completedAt = null;
+
+            task.status = "partial";
+
+        } else {
+
+            task.status = task.completed
+
+                ? "completed"
+
+                : hasProgress(task)
+
+                    ? "partial"
+
+                    : "pending";
+
+        }
+
+        syncTaskLog(day, task);
+
+        rebuildContentProgress();
+
+        DS.commit(
+
+            partial
+
+                ? "Estudo parcial registrado."
+
+                : "Registro salvo com sucesso."
+
+        );
+    }
+
+    /* =================================================
        CAMPOS DE LEITURA
     ================================================= */
 
@@ -322,11 +547,10 @@ const DeltaDailyStudy = (() => {
 
             const previous =
                 (task.readingProgress || []).find(
-
                     item =>
                         item.contentId === content.contentId &&
-                        item.startPage === content.startPage
-
+                        item.startPage ===
+                            Number(content.startPage)
                 );
 
             const lastPage =
@@ -342,7 +566,7 @@ const DeltaDailyStudy = (() => {
                     </strong>
 
                     <p>
-                        ${esc(content.subtitle || "")}
+                        ${esc(content.subtitle)}
                     </p>
 
                     <p>
@@ -353,9 +577,7 @@ const DeltaDailyStudy = (() => {
                     </p>
 
                     <label>
-
                         Última página efetivamente lida
-
                     </label>
 
                     <input
@@ -367,10 +589,8 @@ const DeltaDailyStudy = (() => {
                         value="${esc(lastPage)}">
 
                     <small>
-
-                        Informe a página anterior à inicial
-                        caso ainda não tenha começado.
-
+                        Registre somente as páginas
+                        efetivamente estudadas.
                     </small>
 
                 </div>
@@ -395,11 +615,8 @@ const DeltaDailyStudy = (() => {
                     ${task.articles.map(item => `
 
                         <li>
-
                             ${esc(item.law)}
-
                             — ${esc(item.articles)}
-
                         </li>
 
                     `).join("")}
@@ -412,15 +629,13 @@ const DeltaDailyStudy = (() => {
     }
 
     /* =================================================
-       INTEGRAÇÃO COM DELTA JURIS
+       DELTA JURIS
     ================================================= */
 
     function renderIntegration(task) {
 
-        if (
-            !["jurisprudence", "questions"]
-                .includes(task.type)
-        ) return "";
+        if (!["questions", "jurisprudence"]
+            .includes(task.type)) return "";
 
         const url = state().settings.deltaJurisUrl;
 
@@ -445,10 +660,10 @@ const DeltaDailyStudy = (() => {
                 ${valid ? `
 
                     <a
-                        class="secondary-button"
                         href="${esc(url)}"
                         target="_blank"
-                        rel="noopener noreferrer">
+                        rel="noopener noreferrer"
+                        class="secondary-button">
 
                         Abrir Delta Juris
 
@@ -475,22 +690,19 @@ const DeltaDailyStudy = (() => {
     }
 
     /* =================================================
-       RENDERIZAÇÃO DAS TAREFAS
+       CARTÃO DA TAREFA
     ================================================= */
 
     function renderTask(day, task) {
 
+        const future = day.date > DS.today();
+
         const external = externalMinutes(day, task);
 
         const actual = Math.max(
-
             Number(task.actualMinutes || 0),
-
             external
-
         );
-
-        const future = day.date > DS.today();
 
         return `
 
@@ -502,13 +714,11 @@ const DeltaDailyStudy = (() => {
 
                 <div class="task-header">
 
-                    <h3>
-                        ${esc(task.title)}
-                    </h3>
+                    <h3>${esc(task.title)}</h3>
 
                     <span class="task-duration">
 
-                        ${DS.formatMinutes(
+                        ${formatMinutes(
                             task.plannedMinutes
                         )}
 
@@ -523,35 +733,90 @@ const DeltaDailyStudy = (() => {
 
                 </span>
 
-                <p>
-                    ${esc(task.description || "")}
-                </p>
+                <p>${esc(task.description)}</p>
 
                 ${task.topics?.length ? `
 
                     <p>
-
                         <strong>Assuntos:</strong>
-
                         ${task.topics.map(esc).join("; ")}
-
                     </p>
 
                 ` : ""}
 
                 ${renderIntegration(task)}
 
-                <fieldset ${future ? "disabled" : ""}>
+                <div style="
+                    margin:16px 0;
+                    padding:14px;
+                    border:1px solid #36b584;
+                    border-radius:10px;
+                    background:rgba(54,181,132,0.08);
+                ">
+
+                    <label style="
+                        display:flex;
+                        align-items:center;
+                        gap:12px;
+                        cursor:pointer;
+                    ">
+
+                        <input
+                            type="checkbox"
+                            data-task-completed
+                            ${task.completed ? "checked" : ""}
+                            ${future ? "disabled" : ""}
+                            style="
+                                appearance:auto;
+                                -webkit-appearance:checkbox;
+                                display:inline-block;
+                                position:static;
+                                opacity:1;
+                                visibility:visible;
+                                pointer-events:auto;
+                                width:24px;
+                                height:24px;
+                                min-width:24px;
+                                margin:0;
+                                cursor:pointer;
+                                accent-color:#36b584;
+                            ">
+
+                        <span style="
+                            font-weight:600;
+                            color:#36b584;
+                        ">
+
+                            ${
+                                task.completed
+
+                                ? "Tarefa finalizada"
+
+                                : "Marcar tarefa como finalizada"
+
+                            }
+
+                        </span>
+
+                    </label>
+
+                    <small>
+                        A conclusão é salva imediatamente.
+                    </small>
+
+                </div>
+
+                <fieldset
+                    ${future ? "disabled" : ""}
+                    style="border:0;padding:0;margin:0;">
 
                     ${renderReadingFields(task)}
 
                     ${renderArticles(task)}
 
                     <label>
-
                         Tempo efetivamente estudado
                         (minutos)
-
                     </label>
 
                     <input
@@ -567,13 +832,7 @@ const DeltaDailyStudy = (() => {
                         <small>
 
                             ${external} minutos já registrados
-                            no histórico de ${task.type ===
-                                "questions"
-                                ? "questões"
-                                : "simulados"}.
-
-                            Esse tempo está incluído
-                            no total acima.
+                            no histórico de questões ou simulados.
 
                         </small>
 
@@ -586,7 +845,7 @@ const DeltaDailyStudy = (() => {
                             class="secondary-button"
                             data-study-action="timer">
 
-                            Utilizar tempo do cronômetro
+                            Utilizar cronômetro
 
                         </button>
 
@@ -597,22 +856,7 @@ const DeltaDailyStudy = (() => {
                     <textarea
                         data-task-notes
                         rows="3"
-                        placeholder="Dificuldades, observações e pontos para revisão...">${esc(task.notes || "")}</textarea>
-
-                    <label class="task-checkbox">
-
-                        <input
-                            type="checkbox"
-                            data-task-completed
-                            ${task.completed ? "checked" : ""}>
-
-                        <span>
-
-                            Marcar tarefa como finalizada
-
-                        </span>
-
-                    </label>
+                        placeholder="Anotações e dificuldades...">${esc(task.notes)}</textarea>
 
                     <div class="card-actions">
 
@@ -634,18 +878,25 @@ const DeltaDailyStudy = (() => {
 
                         </button>
 
-                        ${task.completed ? `
+                        <button
+                            type="button"
+                            class="${
+                                task.completed
+                                    ? "danger-button"
+                                    : "success-button"
+                            }"
+                            data-study-action="toggle">
 
-                            <button
-                                type="button"
-                                class="danger-button"
-                                data-study-action="reopen">
+                            ${
+                                task.completed
 
-                                Reabrir tarefa
+                                ? "Reabrir tarefa"
 
-                            </button>
+                                : "Finalizar tarefa"
 
-                        ` : ""}
+                            }
+
+                        </button>
 
                     </div>
 
@@ -654,10 +905,8 @@ const DeltaDailyStudy = (() => {
                 ${future ? `
 
                     <small>
-
                         Atividade futura.
-                        O registro será liberado na data.
-
+                        Registro liberado na data programada.
                     </small>
 
                 ` : ""}
@@ -668,238 +917,7 @@ const DeltaDailyStudy = (() => {
     }
 
     /* =================================================
-       SALVAR ATIVIDADES
-    ================================================= */
-
-    function saveTask(card, task, mode = "save") {
-
-        const day = getDay();
-
-        if (!day || day.date > DS.today()) return;
-
-        const raw = card.querySelector(
-            "[data-actual-minutes]"
-        ).value;
-
-        const minutes = Number(raw);
-
-        if (
-
-            raw === "" ||
-
-            !Number.isInteger(minutes) ||
-
-            minutes < 0 ||
-
-            minutes > 1440
-
-        ) {
-
-            DS.notify(
-                "Informe um tempo válido em minutos.",
-                "error"
-            );
-
-            return;
-
-        }
-
-        const external = externalMinutes(day, task);
-
-        if (minutes < external) {
-
-            DS.notify(
-
-                "O tempo não pode ser inferior ao já registrado em questões ou simulados.",
-
-                "error"
-
-            );
-
-            return;
-
-        }
-
-        const checkbox = card.querySelector(
-            "[data-task-completed]"
-        );
-
-        const completed =
-            mode === "partial" || mode === "reopen"
-
-                ? false
-
-                : checkbox.checked;
-
-        const notes = card.querySelector(
-            "[data-task-notes]"
-        ).value.trim();
-
-        const readingProgress = [];
-
-        let invalidReading = false;
-
-        card.querySelectorAll("[data-reading-index]")
-            .forEach(input => {
-
-                const index = Number(
-                    input.dataset.readingIndex
-                );
-
-                const content = task.contents[index];
-
-                const lastPage = Number(input.value);
-
-                if (
-
-                    input.value === "" ||
-
-                    !Number.isInteger(lastPage) ||
-
-                    lastPage <
-                        Number(content.startPage) - 1 ||
-
-                    lastPage >
-                        Number(content.endPage)
-
-                ) {
-
-                    invalidReading = true;
-
-                    return;
-
-                }
-
-                readingProgress.push({
-
-                    contentId: content.contentId,
-
-                    startPage: Number(
-                        content.startPage
-                    ),
-
-                    lastPage
-
-                });
-
-            });
-
-        if (invalidReading) {
-
-            DS.notify(
-                "Confira as páginas informadas.",
-                "error"
-            );
-
-            return;
-
-        }
-
-        if (completed && minutes <= 0) {
-
-            DS.notify(
-
-                "Informe o tempo efetivamente estudado antes de finalizar.",
-
-                "error"
-
-            );
-
-            return;
-
-        }
-
-        if (
-            completed &&
-            task.type === "theory" &&
-            task.contents?.length
-        ) {
-
-            const allRead = task.contents.every(
-                content =>
-
-                    readingProgress.some(item =>
-
-                        item.contentId ===
-                            content.contentId &&
-
-                        item.startPage ===
-                            content.startPage &&
-
-                        item.lastPage >=
-                            Number(content.endPage)
-
-                    )
-            );
-
-            if (!allRead) {
-
-                DS.notify(
-
-                    "Ainda existem páginas pendentes. Salve como parcial.",
-
-                    "error"
-
-                );
-
-                return;
-
-            }
-
-        }
-
-        task.actualMinutes = minutes;
-
-        task.notes = notes;
-
-        task.readingProgress = readingProgress;
-
-        task.completed = completed;
-
-        task.completedAt = completed
-
-            ? task.completedAt ||
-                new Date().toISOString()
-
-            : null;
-
-        const hasReading = readingProgress.some(
-            item => item.lastPage >= item.startPage
-        );
-
-        task.status = completed
-
-            ? "completed"
-
-            : minutes > 0 || hasReading
-
-                ? "partial"
-
-                : "pending";
-
-        task.updatedAt = new Date().toISOString();
-
-        syncTaskLog(day, task);
-
-        rebuildContentProgress();
-
-        DS.commit(
-
-            completed
-
-                ? "Tarefa finalizada com sucesso."
-
-                : mode === "reopen"
-
-                    ? "Tarefa reaberta."
-
-                    : "Registro de estudo salvo."
-
-        );
-    }
-
-    /* =================================================
-       NAVEGAÇÃO ENTRE DATAS
+       ALTERAÇÃO DA DATA
     ================================================= */
 
     function renderDateControls() {
@@ -966,7 +984,6 @@ const DeltaDailyStudy = (() => {
                     );
 
                     render();
-
                 }
             );
 
@@ -979,7 +996,6 @@ const DeltaDailyStudy = (() => {
                     );
 
                     render();
-
                 }
             );
 
@@ -990,7 +1006,6 @@ const DeltaDailyStudy = (() => {
                     selectedDate = DS.today();
 
                     render();
-
                 }
             );
 
@@ -1003,10 +1018,8 @@ const DeltaDailyStudy = (() => {
                     selectedDate = event.target.value;
 
                     render();
-
                 }
             );
-
         }
 
         $("study-selected-date").value =
@@ -1014,7 +1027,7 @@ const DeltaDailyStudy = (() => {
     }
 
     /* =================================================
-       HISTÓRICO DIÁRIO
+       HISTÓRICO
     ================================================= */
 
     function renderHistory() {
@@ -1036,27 +1049,35 @@ const DeltaDailyStudy = (() => {
                 "afterend",
                 history
             );
-
         }
 
-        const days = {};
+        const dates = new Set();
 
         state().studyLogs.forEach(log => {
 
-            if (Number(log.minutes || 0) <= 0) return;
-
-            days[log.date] =
-
-                (days[log.date] || 0) +
-
-                Number(log.minutes || 0);
+            if (Number(log.minutes || 0) > 0) {
+                dates.add(log.date);
+            }
 
         });
 
-        const dates = Object.keys(days)
+        state().planning.forEach(day => {
 
+            if (
+                (day.tasks || []).some(
+                    task =>
+                        task.completed ||
+                        hasProgress(task) ||
+                        Boolean(task.notes)
+                )
+            ) {
+                dates.add(day.date);
+            }
+
+        });
+
+        const sorted = [...dates]
             .sort((a, b) => b.localeCompare(a))
-
             .slice(0, 30);
 
         DS.setHTML(
@@ -1067,65 +1088,77 @@ const DeltaDailyStudy = (() => {
 
                 <h3>Histórico de estudos</h3>
 
-                ${dates.length ? dates.map(date => `
+                ${sorted.length ? sorted.map(date => {
 
-                    <article class="history-card">
+                    const day = DP.getDay(date);
 
-                        <div class="section-header">
+                    const tasks = day?.tasks || [];
 
-                            <strong>
+                    const completed = tasks.filter(
+                        task => task.completed
+                    ).length;
 
-                                ${DS.formatDate(date)}
+                    return `
 
-                            </strong>
+                        <article class="history-card">
 
-                            <span class="text-gold">
+                            <div class="section-header">
 
-                                ${DS.formatMinutes(
-                                    days[date]
+                                <strong>
+                                    ${DS.formatDate(date)}
+                                </strong>
+
+                                <span class="text-gold">
+
+                                    ${formatMinutes(
+                                        totalDayMinutes(date)
+                                    )}
+
+                                </span>
+
+                            </div>
+
+                            <p>
+
+                                ${esc(
+                                    day?.subjectName ||
+                                    "Estudo registrado"
                                 )}
 
-                            </span>
+                            </p>
 
-                        </div>
+                            <p>
+                                ${completed}/${tasks.length}
+                                tarefas finalizadas
+                            </p>
 
-                        <p>
+                            <button
+                                type="button"
+                                class="secondary-button"
+                                data-history-date="${esc(date)}">
 
-                            ${esc(
-                                DP.getDay(date)?.subjectName ||
-                                "Estudo registrado"
-                            )}
+                                Visualizar atividades
 
-                        </p>
+                            </button>
 
-                        <button
-                            type="button"
-                            class="secondary-button"
-                            data-history-date="${esc(date)}">
+                        </article>
 
-                            Visualizar atividades
+                    `;
 
-                        </button>
-
-                    </article>
-
-                `).join("") : `
+                }).join("") : `
 
                     <div class="empty-state">
-
                         Nenhum estudo registrado.
-
                     </div>
 
                 `}
 
             `
-
         );
     }
 
     /* =================================================
-       RESUMO DA MISSÃO
+       PROGRESSO DIÁRIO
     ================================================= */
 
     function renderSummary(day) {
@@ -1136,17 +1169,20 @@ const DeltaDailyStudy = (() => {
             task => task.completed === true
         ).length;
 
-        const progress = DS.percentage(
-            completed,
-            tasks.length
-        );
+        const progress = tasks.length
+
+            ? Math.round(
+                completed / tasks.length * 100
+            )
+
+            : 0;
 
         DS.setText(
 
             "daily-progress-text",
 
             `${completed}/${tasks.length} tarefas — ` +
-            DS.formatPercentage(progress)
+            `${progress}%`
 
         );
 
@@ -1170,12 +1206,7 @@ const DeltaDailyStudy = (() => {
                 "beforebegin",
                 element
             );
-
         }
-
-        const planned = day?.availableMinutes || 0;
-
-        const actual = totalDayMinutes(currentDate());
 
         DS.setHTML(
 
@@ -1189,7 +1220,9 @@ const DeltaDailyStudy = (() => {
 
                     <strong>
 
-                        ${DS.formatMinutes(planned)}
+                        ${formatMinutes(
+                            day?.availableMinutes || 0
+                        )}
 
                     </strong>
 
@@ -1201,7 +1234,9 @@ const DeltaDailyStudy = (() => {
 
                     <strong class="text-gold">
 
-                        ${DS.formatMinutes(actual)}
+                        ${formatMinutes(
+                            totalDayMinutes(currentDate())
+                        )}
 
                     </strong>
 
@@ -1219,8 +1254,21 @@ const DeltaDailyStudy = (() => {
 
                 </div>
 
-            `
+                ${tasks.length && progress === 100 ? `
 
+                    <div class="result-item">
+
+                        <strong style="color:#36b584;">
+
+                            MISSÃO DO DIA CUMPRIDA!
+
+                        </strong>
+
+                    </div>
+
+                ` : ""}
+
+            `
         );
     }
 
@@ -1292,10 +1340,8 @@ const DeltaDailyStudy = (() => {
 
                 "daily-tasks",
 
-                day.tasks.map(task =>
-
-                    renderTask(day, task)
-
+                day.tasks.map(
+                    task => renderTask(day, task)
                 ).join("")
 
             );
@@ -1306,12 +1352,101 @@ const DeltaDailyStudy = (() => {
     }
 
     /* =================================================
-       EVENTOS
+       PRESERVAR CAMPOS ANTES DA CONCLUSÃO
+    ================================================= */
+
+    function completeFromCard(card, task, completed) {
+
+        const day = getDay();
+
+        if (!day || day.date > DS.today()) return;
+
+        const data = readFields(card, task, day);
+
+        if (data.valid) {
+
+            applyFields(task, data);
+
+            rebuildContentProgress();
+
+        } else {
+
+            const proceed = confirm(
+
+                data.message +
+
+                "\n\nDeseja alterar somente a conclusão " +
+
+                "da tarefa, sem salvar os campos inválidos?"
+
+            );
+
+            if (!proceed) {
+
+                const checkbox = card.querySelector(
+                    "[data-task-completed]"
+                );
+
+                if (checkbox) {
+                    checkbox.checked = task.completed;
+                }
+
+                return;
+            }
+        }
+
+        setTaskCompleted(task.id, completed);
+    }
+
+    /* =================================================
+       EVENTOS — CHECKBOX
     ================================================= */
 
     function initEvents() {
 
-        $("daily-tasks")?.addEventListener(
+        const container = $("daily-tasks");
+
+        if (!container) return;
+
+        container.addEventListener(
+
+            "change",
+
+            event => {
+
+                const checkbox = event.target.closest(
+                    "[data-task-completed]"
+                );
+
+                if (!checkbox) return;
+
+                const card = checkbox.closest(
+                    "[data-study-task]"
+                );
+
+                if (!card) return;
+
+                const task = getTask(
+                    card.dataset.studyTask
+                );
+
+                if (!task) return;
+
+                completeFromCard(
+                    card,
+                    task,
+                    checkbox.checked
+                );
+
+            }
+
+        );
+
+        /* =============================================
+           EVENTOS — BOTÕES
+        ============================================= */
+
+        container.addEventListener(
 
             "click",
 
@@ -1322,6 +1457,8 @@ const DeltaDailyStudy = (() => {
                 );
 
                 if (!button) return;
+
+                event.preventDefault();
 
                 const card = button.closest(
                     "[data-study-task]"
@@ -1359,17 +1496,39 @@ const DeltaDailyStudy = (() => {
                     if ($("question-topic")) {
 
                         $("question-topic").value =
-
-                            (task.topics || [])
-                                .join("; ");
+                            (task.topics || []).join("; ");
 
                     }
 
                     return;
-
                 }
 
                 if (currentDate() > DS.today()) return;
+
+                if (action === "toggle") {
+
+                    completeFromCard(
+                        card,
+                        task,
+                        !task.completed
+                    );
+
+                    return;
+                }
+
+                if (action === "save") {
+
+                    saveTask(card, task);
+
+                    return;
+                }
+
+                if (action === "partial") {
+
+                    saveTask(card, task, true);
+
+                    return;
+                }
 
                 if (action === "timer") {
 
@@ -1381,14 +1540,15 @@ const DeltaDailyStudy = (() => {
 
                         DS.notify(
 
-                            "O cronômetro ainda não possui um minuto completo.",
+                            "O cronômetro ainda não possui " +
+
+                            "um minuto completo.",
 
                             "error"
 
                         );
 
                         return;
-
                     }
 
                     card.querySelector(
@@ -1396,42 +1556,8 @@ const DeltaDailyStudy = (() => {
                     ).value = minutes;
 
                     DS.notify(
-
-                        "Tempo copiado. Confira e salve o registro."
-
+                        "Tempo copiado. Salve o registro."
                     );
-
-                    return;
-
-                }
-
-                if (action === "save") {
-
-                    saveTask(card, task);
-
-                }
-
-                if (action === "partial") {
-
-                    card.querySelector(
-                        "[data-task-completed]"
-                    ).checked = false;
-
-                    saveTask(card, task, "partial");
-
-                }
-
-                if (action === "reopen") {
-
-                    if (
-                        !confirm("Reabrir esta tarefa?")
-                    ) return;
-
-                    card.querySelector(
-                        "[data-task-completed]"
-                    ).checked = false;
-
-                    saveTask(card, task, "reopen");
 
                 }
 
@@ -1499,10 +1625,25 @@ const DeltaDailyStudy = (() => {
     }
 
     /* =================================================
-       INICIALIZAÇÃO
+       INICIALIZAÇÃO SEGURA
     ================================================= */
 
     function init() {
+
+        if (initialized) return;
+
+        if (!DS || !DP || !$("daily-tasks")) {
+
+            console.error(
+
+                "DELTA STUDY: dependências não carregadas."
+
+            );
+
+            return;
+        }
+
+        initialized = true;
 
         selectedDate = DS.today();
 
@@ -1516,7 +1657,7 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — Controle diário carregado."
+            "DELTA STUDY — study.js 1.1 carregado."
 
         );
     }
@@ -1530,6 +1671,8 @@ const DeltaDailyStudy = (() => {
         getDay,
 
         getTask,
+
+        setTaskCompleted,
 
         totalDayMinutes,
 
@@ -1551,6 +1694,12 @@ document.addEventListener(
 
 );
 
+if (document.readyState === "complete") {
+
+    DeltaDailyStudy.init();
+
+}
+
 /* =====================================================
-   FIM DO STUDY.JS
+   FIM DO STUDY.JS — VERSÃO 1.1
 ===================================================== */
