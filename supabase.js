@@ -1,7 +1,7 @@
 /* Delta Study — conexão e sincronização explícita com controle de revisão */
 (() => {
 'use strict';
-const URL = 'const URL = 'https://sflufykddtiafeisfskq.supabase.co';
+const URL = 'https://sflufykddtiafeisfskq.supabase.co';
 const KEY = 'sb_publishable_ReWRaRX2MN3auurADLwlvQ_Em7xqo8F';
 const LOCAL = 'delta_study_v1';
 let client, user, revision = null, loaded = false;
