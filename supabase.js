@@ -27,6 +27,6 @@ async function backup(){requireUser();return check(await connect().rpc('ds_creat
 async function logout(){check(await connect().auth.signOut());user=null;loaded=false;revision=null;}
 async function upload(file){const id=requireUser();if(!file||!file.name.toLowerCase().endsWith('.pdf')||file.size>50*1024*1024)throw Error('Selecione um PDF de até 50 MB.');const name=crypto.randomUUID()+'.pdf';const path=id+'/'+name;check(await connect().storage.from('ds-private-pdfs').upload(path,file,{contentType:'application/pdf',upsert:false}));try{check(await connect().from('ds_materials').insert({user_id:id,local_id:name,title:file.name,filename:file.name,storage_path:path}));}catch(e){await connect().storage.from('ds-private-pdfs').remove([path]);throw e;}return path;}
 async function files(){return check(await connect().from('ds_materials').select('id,title,storage_path').eq('user_id',requireUser()).not('storage_path','is',null).order('created_at',{ascending:false}));}
-async function pdf(path){requireUser();return check(await connect().storage.from('ds-private-pdfs').createSignedUrl(path,60)).signedUrl;}
+async function pdf(path){requireUser();return check(await connect().storage.from('ds-private-pdfs').createSignedUrl(path,14400)).signedUrl;}
 window.DeltaCloud={connect,login,session,read,save,restore,download,backup,logout,upload,files,pdf};
 })();
