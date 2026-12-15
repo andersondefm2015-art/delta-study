@@ -2634,6 +2634,11 @@
         ) {
             return;
         }
+       
+       // Aguarda a inicializacao do Delta Study
+if (!DS.getState() || !DS.getState().settings) {
+    return;
+}
 
         installStyles();
 
