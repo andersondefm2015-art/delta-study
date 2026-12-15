@@ -258,6 +258,29 @@
     function belongsTo(item, subjectId) {
         if (!item) return false;
 
+           // MISSÃO 17.3 — Compatibilidade com simulados inteligentes
+
+        if (item && typeof item === "object") {
+
+            const simulationFields = [
+                item.name,
+                item.key
+            ];
+
+            const matched = simulationFields.some(value => {
+
+                if (!value) return false;
+
+                const resolved = resolveSubjectId(value);
+
+                return resolved !== null &&
+                    String(resolved) === String(subjectId);
+
+            });
+
+            if (matched) return true;
+        }
+
         const values = [
             item.subjectId,
             item.disciplineId,
