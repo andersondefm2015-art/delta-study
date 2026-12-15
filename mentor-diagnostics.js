@@ -282,44 +282,6 @@
     });
 }
 
-           // MISSÃO 17.3 — Compatibilidade com simulados inteligentes
-
-        if (item && typeof item === "object") {
-
-            const simulationFields = [
-                item.name,
-                item.key
-            ];
-
-            const matched = simulationFields.some(value => {
-
-                if (!value) return false;
-
-                const resolved = resolveSubjectId(value);
-
-                return resolved !== null &&
-                    String(resolved) === String(subjectId);
-
-            });
-
-            if (matched) return true;
-        }
-
-        const values = [
-            item.subjectId,
-            item.disciplineId,
-            item.subject,
-            item.discipline,
-            item.disc,
-            item.subjectName
-        ];
-
-        return values.some(value =>
-            String(resolveSubjectId(value)) ===
-            String(subjectId)
-        );
-    }
-
     /* ======================================================
        03 - INTEGRACAO COM O CADERNO DE ERROS
        ====================================================== */
