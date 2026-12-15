@@ -256,7 +256,31 @@
     }
 
     function belongsTo(item, subjectId) {
-        if (!item) return false;
+
+    if (!item || subjectId == null) return false;
+
+    const values = [
+        item.subjectId,
+        item.disciplineId,
+        item.subject,
+        item.discipline,
+        item.disc,
+        item.subjectName,
+        item.name,
+        item.key
+    ];
+
+    return values.some(value => {
+
+        if (value == null) return false;
+
+        const resolved = resolveSubjectId(value);
+
+        return resolved != null &&
+            String(resolved) === String(subjectId);
+
+    });
+}
 
            // MISSÃO 17.3 — Compatibilidade com simulados inteligentes
 
