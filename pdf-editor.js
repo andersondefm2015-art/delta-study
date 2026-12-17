@@ -207,7 +207,7 @@
 
         if ($('dpe-root')) return;
 
-        const page = $('materials');
+        const page = $('material-manager-intelligent');
 
         if (!page) return;
 
@@ -395,7 +395,13 @@
             </div>
         `;
 
-        page.prepend(panel);
+        const welcome = $('material-manager-welcome');
+
+         if (welcome) {
+          welcome.remove();
+}
+
+         Spage.prepend(panel);
 
         bindEvents();
         refreshMaterials();
