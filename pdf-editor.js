@@ -1460,7 +1460,7 @@
             'delta:page',
             event => {
 
-                if (event.detail?.page === 'materials') {
+                if (event.detail?.page === 'material-manager') {
 
                     refreshMaterials();
                 }
