@@ -1,14 +1,25 @@
 
 /* =====================================================
-   DELTA STUDY 1.0
-   MISSÃO 08 — BIBLIOTECA DE MATERIAIS
+   DELTA STUDY 1.1
+   MISSÃO 17.9.5.2
+   BIBLIOTECA E CADASTRO DE MATERIAIS
+
+   - Cadastro manual independente
+   - Biblioteca organizada
+   - Conteúdos recolhíveis
+   - Preservação dos registros existentes
 ===================================================== */
 
 (function () {
+
     "use strict";
+
+    const VERSION = "1.1.0";
 
     let DS;
     let initialized = false;
+
+    const expandedMaterials = new Set();
 
     const catalog = [
         ["Direito Penal", "Caderno de Direito Penal", "Caderno_Direito_Penal_EAA (1).pdf"],
@@ -38,21 +49,35 @@
 
     const state = () => DS.getState();
 
+    const $ = id => document.getElementById(id);
+
     const esc = value =>
         DS.escapeHTML(String(value ?? ""));
 
+    /* =====================================================
+       NORMALIZAÇÃO
+    ===================================================== */
+
     function normalize(value) {
+
         return String(value || "")
             .normalize("NFD")
             .replace(/[\u0300-\u036f]/g, "")
             .toLowerCase()
             .trim();
+
     }
 
+    /* =====================================================
+       DISCIPLINAS
+    ===================================================== */
+
     function findSubject(name) {
+
         const key = normalize(name);
 
         return state().subjects.find(subject => {
+
             const current = normalize(subject.name);
 
             return current === key ||
@@ -60,13 +85,17 @@
                     key === "lingua portuguesa" &&
                     current === "portugues"
                 );
+
         });
+
     }
 
     function ensureSubject(name) {
+
         let subject = findSubject(name);
 
         if (!subject) {
+
             subject = {
                 id: DS.uid(),
                 name,
@@ -80,22 +109,32 @@
             };
 
             state().subjects.push(subject);
+
         }
 
         if (
             name === "Língua Portuguesa" ||
             name === "Jurisprudência"
         ) {
+
             subject.hasLegislation = false;
+
         }
 
         return subject;
+
     }
 
+    /* =====================================================
+       IMPORTAÇÃO DO CATÁLOGO ORIGINAL
+    ===================================================== */
+
     function importCatalog() {
+
         let added = 0;
 
         catalog.forEach(entry => {
+
             const [
                 subjectName,
                 title,
@@ -124,6 +163,7 @@
             });
 
             added++;
+
         });
 
         DS.commit(
@@ -131,36 +171,60 @@
                 ? `${added} materiais cadastrados.`
                 : "Catálogo já cadastrado."
         );
+
     }
 
+    /* =====================================================
+       CONTEÚDOS
+    ===================================================== */
+
     function getContents(materialId) {
+
         return state().contents.filter(
             content => content.materialId === materialId
         );
+
     }
 
+    /* =====================================================
+       PROGRESSO DO MATERIAL
+    ===================================================== */
+
     function getProgress(material) {
+
         const contents = getContents(material.id);
 
         const pages = new Set();
 
         contents.forEach(content => {
+
             const start = Number(content.startPage);
             const end = Number(content.endPage);
 
-            if (!start || end < start) return;
+            if (
+                !Number.isInteger(start) ||
+                !Number.isInteger(end) ||
+                start < 1 ||
+                end < start
+            ) return;
 
             const last = content.completed === true
                 ? end
                 : Math.min(
                     end,
                     start - 1 +
-                    Math.max(0, Number(content.pagesRead) || 0)
+                    Math.max(
+                        0,
+                        Number(content.pagesRead) || 0
+                    )
                 );
 
             for (let page = start; page <= last; page++) {
+
                 pages.add(page);
+
             }
+
         });
 
         const total = Number(material.totalPages) || 0;
@@ -169,68 +233,202 @@
             read: pages.size,
             total,
             percent: total
-                ? Math.min(100, Math.round(pages.size / total * 100))
+                ? Math.min(
+                    100,
+                    Math.round(pages.size / total * 100)
+                )
                 : 0
         };
+
     }
 
+    /* =====================================================
+       OPÇÕES DE DISCIPLINAS
+    ===================================================== */
+
     function subjectOptions() {
+
         return state().subjects.map(subject => `
+
             <option value="${esc(subject.id)}">
                 ${esc(subject.name)}
             </option>
+
         `).join("");
+
     }
 
-    function render() {
-        const container =
-            document.getElementById("materials-list");
+    /* =====================================================
+       ESTILO DA BIBLIOTECA
+    ===================================================== */
 
-        if (!container) return;
+    function installStyles() {
 
-        container.innerHTML = `
-            <div class="panel">
-                <h2>Catálogo de materiais</h2>
+        if ($("delta-materials-style")) return;
+
+        const style = document.createElement("style");
+
+        style.id = "delta-materials-style";
+
+        style.textContent = `
+
+            .delta-material-details {
+                margin-top: 20px;
+                border: 1px solid #344052;
+                border-radius: 10px;
+                background: #111a26;
+                overflow: hidden;
+            }
+
+            .delta-material-details > summary {
+                padding: 16px;
+                cursor: pointer;
+                color: #d8b66a;
+                font-weight: 600;
+                user-select: none;
+                list-style: none;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+            }
+
+            .delta-material-details > summary::-webkit-details-marker {
+                display: none;
+            }
+
+            .delta-material-details > summary::after {
+                content: "⌄";
+                font-size: 22px;
+                color: #d8b66a;
+                transition: transform .2s ease;
+            }
+
+            .delta-material-details[open] > summary::after {
+                transform: rotate(180deg);
+            }
+
+            .delta-material-details > summary:hover {
+                background: rgba(216,182,106,.07);
+            }
+
+            .delta-material-details[open] > summary {
+                border-bottom: 1px solid #344052;
+            }
+
+            .delta-material-details-body {
+                padding: 14px;
+            }
+
+            .delta-material-details-body .content-card {
+                margin-bottom: 12px;
+            }
+
+            .delta-material-details-body .content-card:last-child {
+                margin-bottom: 0;
+            }
+
+            .delta-material-options {
+                margin-top: 24px;
+                padding: 15px;
+                border: 1px solid #344052;
+                border-radius: 10px;
+            }
+
+            .delta-material-options > summary {
+                cursor: pointer;
+                color: #d8b66a;
+            }
+
+            .delta-material-empty {
+                padding: 18px;
+                text-align: center;
+                color: #91a4ba;
+            }
+
+        `;
+
+        document.head.appendChild(style);
+
+    }
+
+    /* =====================================================
+       CADASTRO MANUAL INDEPENDENTE
+    ===================================================== */
+
+    function renderManual() {
+
+        const manual = $("material-manager-manual");
+
+        if (!manual) return;
+
+        /*
+         * Preserva os campos enquanto o usuário
+         * estiver preenchendo o formulário.
+         */
+
+        const previous = {
+            subject: $("material-subject")?.value || "",
+            title: $("material-title")?.value || "",
+            filename: $("material-filename")?.value || "",
+            pages: $("material-pages")?.value || "",
+            optionsOpen:
+                $("material-extra-options")?.open || false
+        };
+
+        manual.innerHTML = `
+
+            <article class="panel">
+
+                <h2>＋ Cadastro manual de materiais</h2>
 
                 <p>
-                    Cadastre seus PDFs e organize os
-                    conteúdos por disciplina.
+                    Cadastre novos materiais de estudo
+                    e vincule-os às suas disciplinas.
                 </p>
-
-                <div class="flex flex-wrap gap-10 mt-20">
-                    <button
-                        id="import-materials"
-                        class="primary-button">
-                        Importar catálogo inicial
-                    </button>
-                </div>
 
                 <form id="material-form" class="mt-20">
 
-                    <label>Disciplina</label>
+                    <label for="material-subject">
+                        Disciplina
+                    </label>
 
                     <select id="material-subject" required>
+
                         <option value="">
-                            Selecione
+                            Selecione uma disciplina
                         </option>
+
                         ${subjectOptions()}
+
                     </select>
 
-                    <label>Título do material</label>
+                    <p class="text-muted">
+                        Caso a disciplina não esteja na lista,
+                        cadastre-a primeiro na aba Disciplinas.
+                    </p>
+
+                    <label for="material-title">
+                        Título do material
+                    </label>
 
                     <input
                         id="material-title"
                         required
-                        placeholder="Ex.: Direito Penal">
+                        placeholder="Ex.: Caderno de Direito Tributário">
 
-                    <label>Nome do arquivo PDF</label>
+                    <label for="material-filename">
+                        Nome do arquivo PDF
+                    </label>
 
                     <input
                         id="material-filename"
                         required
                         placeholder="material.pdf">
 
-                    <label>Total de páginas</label>
+                    <label for="material-pages">
+                        Total de páginas
+                    </label>
 
                     <input
                         id="material-pages"
@@ -242,58 +440,159 @@
                     <button
                         type="submit"
                         class="primary-button mt-10">
+
                         Cadastrar material
+
                     </button>
 
                 </form>
-            </div>
+
+                <p class="text-muted mt-20">
+                    Após cadastrar o material, acesse
+                    Materiais de estudo para vincular
+                    o PDF privado ou adicionar conteúdos.
+                    Você também poderá utilizar a
+                    importação inteligente nesta aba.
+                </p>
+
+                <details
+                    id="material-extra-options"
+                    class="delta-material-options">
+
+                    <summary>
+                        Opções adicionais de cadastro
+                    </summary>
+
+                    <div style="margin-top:15px;">
+
+                        <button
+                            id="import-materials"
+                            class="secondary-button">
+
+                            Importar catálogo inicial
+
+                        </button>
+
+                    </div>
+
+                </details>
+
+            </article>
+
+        `;
+
+        $("material-subject").value = previous.subject;
+
+        $("material-title").value = previous.title;
+
+        $("material-filename").value = previous.filename;
+
+        $("material-pages").value = previous.pages;
+
+        $("material-extra-options").open =
+            previous.optionsOpen;
+
+        $("material-form").addEventListener(
+            "submit",
+            addMaterial
+        );
+
+        $("import-materials").addEventListener(
+            "click",
+            importCatalog
+        );
+
+    }
+
+    /* =====================================================
+       BIBLIOTECA DE MATERIAIS
+    ===================================================== */
+
+    function renderLibrary() {
+
+        const container = $("materials-list");
+
+        if (!container) return;
+
+        const previousSearch =
+            $("material-search")?.value || "";
+
+        container.innerHTML = `
 
             <div class="panel">
 
                 <h2>Minha biblioteca</h2>
 
-                <label>Pesquisar material</label>
+                <p>
+                    Consulte seus materiais, acompanhe
+                    seu progresso e acesse seus conteúdos.
+                </p>
+
+                <label for="material-search">
+                    Pesquisar material
+                </label>
 
                 <input
                     id="material-search"
                     placeholder="Título ou disciplina">
 
-                <div id="material-cards" class="mt-20"></div>
+                <div
+                    id="material-cards"
+                    class="mt-20">
+                </div>
 
             </div>
+
         `;
 
-        document
-            .getElementById("import-materials")
-            .addEventListener("click", importCatalog);
+        $("material-search").value = previousSearch;
 
-        document
-            .getElementById("material-form")
-            .addEventListener("submit", addMaterial);
+        $("material-search").addEventListener(
+            "input",
+            event => {
 
-        document
-            .getElementById("material-search")
-            .addEventListener("input", event => {
                 renderCards(event.target.value);
-            });
 
-        renderCards();
+            }
+        );
+
+        renderCards(previousSearch);
+
     }
 
+    /* =====================================================
+       RENDERIZAÇÃO PRINCIPAL
+    ===================================================== */
+
+    function render() {
+
+        installStyles();
+
+        renderManual();
+
+        renderLibrary();
+
+    }
+
+    /* =====================================================
+       CADASTRAR MATERIAL
+    ===================================================== */
+
     function addMaterial(event) {
+
         event.preventDefault();
 
         const subjectId =
-            document.getElementById("material-subject").value;
+            $("material-subject").value;
 
         const title =
-            document.getElementById("material-title").value.trim();
+            $("material-title").value.trim();
 
         const filename =
-            document.getElementById("material-filename").value.trim();
+            $("material-filename").value.trim();
 
         const totalPages = Number(
-            document.getElementById("material-pages").value
+            $("material-pages").value
         );
 
         if (
@@ -301,38 +600,88 @@
             !title ||
             !filename ||
             !Number.isInteger(totalPages) ||
-            totalPages < 1
+            totalPages < 1 ||
+            totalPages > 20000
         ) {
-            DS.notify("Preencha todos os campos.", "error");
+
+            DS.notify(
+                "Preencha todos os campos corretamente.",
+                "error"
+            );
+
             return;
+
+        }
+
+        const validSubject = state().subjects.some(
+            subject => subject.id === subjectId
+        );
+
+        if (!validSubject) {
+
+            DS.notify(
+                "Disciplina não encontrada.",
+                "error"
+            );
+
+            return;
+
         }
 
         const exists = state().materials.some(
             item =>
-                normalize(item.filename) === normalize(filename)
+                normalize(item.filename) ===
+                normalize(filename)
         );
 
         if (exists) {
-            DS.notify("Material já cadastrado.", "error");
+
+            DS.notify(
+                "Material já cadastrado.",
+                "error"
+            );
+
             return;
+
         }
 
         state().materials.push({
+
             id: DS.uid(),
+
             subjectId,
+
             title,
+
             filename,
+
             totalPages,
+
             active: true,
+
             createdAt: DS.today()
+
         });
 
-        DS.commit("Material cadastrado.");
+        const saved = DS.commit(
+            "Material cadastrado com sucesso."
+        );
+
+        if (saved !== false) {
+
+            $("material-form")?.reset();
+
+        }
+
     }
 
+    /* =====================================================
+       CARDS DA BIBLIOTECA
+    ===================================================== */
+
     function renderCards(search = "") {
-        const container =
-            document.getElementById("material-cards");
+
+        const container = $("material-cards");
 
         if (!container) return;
 
@@ -340,66 +689,115 @@
 
         const materials = state().materials.filter(
             material => normalize(
+
                 material.title + " " +
+
                 DS.subjectName(material.subjectId)
+
             ).includes(term)
         );
 
         if (!materials.length) {
+
             container.innerHTML = `
+
                 <div class="empty-state">
+
                     Nenhum material encontrado.
+
                 </div>
+
             `;
+
             return;
+
         }
 
         container.innerHTML = materials.map(material => {
+
             const progress = getProgress(material);
 
             const contents = getContents(material.id);
 
+            const completed = contents.filter(
+                content => content.completed === true
+            ).length;
+
+            const isOpen = expandedMaterials.has(
+                String(material.id)
+            );
+
             return `
+
                 <article class="material-card">
 
                     <div class="section-header">
+
                         <h3>${esc(material.title)}</h3>
 
                         <span class="badge">
+
                             ${material.active === false
                                 ? "Suspenso"
                                 : "Ativo"}
+
                         </span>
+
                     </div>
 
                     <p class="text-gold">
-                        ${esc(DS.subjectName(material.subjectId))}
+
+                        ${esc(
+                            DS.subjectName(material.subjectId)
+                        )}
+
                     </p>
 
                     <p class="text-muted">
+
                         ${esc(material.filename)}
+
                     </p>
 
                     <p>
+
                         Páginas estudadas:
+
                         ${progress.read} /
+
                         ${progress.total || "A conferir"}
+
                     </p>
 
                     <div class="progress-track">
+
                         <div
                             class="progress-fill"
                             style="width:${progress.percent}%">
                         </div>
+
                     </div>
 
                     <p class="mt-10">
+
                         ${progress.percent}% concluído
+
                     </p>
 
                     <p>
+
                         Conteúdos cadastrados:
+
                         ${contents.length}
+
+                    </p>
+
+                    <p class="text-muted">
+
+                        Conteúdos finalizados:
+
+                        ${completed} de ${contents.length}
+
                     </p>
 
                     <div class="card-actions">
@@ -408,94 +806,205 @@
                             class="secondary-button"
                             data-material-action="pages"
                             data-id="${esc(material.id)}">
+
                             Editar páginas
+
                         </button>
 
                         <button
                             class="primary-button"
                             data-material-action="content"
                             data-id="${esc(material.id)}">
+
                             Adicionar conteúdo
+
                         </button>
 
                         <button
                             class="secondary-button"
                             data-material-action="toggle"
                             data-id="${esc(material.id)}">
+
                             ${material.active === false
                                 ? "Reativar"
                                 : "Suspender"}
+
                         </button>
 
                     </div>
 
-                    <div class="mt-20">
+                    <details
+                        class="delta-material-details mt-20"
+                        data-material-details="${esc(material.id)}"
+                        ${isOpen ? "open" : ""}>
 
-                        ${contents.map(content => `
-                            <div class="content-card">
+                        <summary>
 
-                                <strong>
-                                    ${esc(content.title)}
-                                </strong>
+                            <span>
 
-                                <p>
-                                    ${esc(content.subtitle || "")}
-                                </p>
+                                ▤ Conteúdos do material
 
-                                <p>
-                                    Páginas
-                                    ${Number(content.startPage)} a
-                                    ${Number(content.endPage)}
-                                </p>
+                                (${contents.length})
 
-                                <span class="badge ${
-                                    content.completed
-                                        ? "status-completed"
-                                        : "status-pending"
-                                }">
-                                    ${content.completed
-                                        ? "Concluído"
-                                        : "Pendente"}
-                                </span>
+                            </span>
 
-                            </div>
-                        `).join("")}
+                        </summary>
 
-                    </div>
+                        <div class="delta-material-details-body">
+
+                            ${contents.length
+
+                                ? contents.map(content => `
+
+                                    <div class="content-card">
+
+                                        <strong>
+
+                                            ${esc(content.title)}
+
+                                        </strong>
+
+                                        <p>
+
+                                            ${esc(
+                                                content.subtitle || ""
+                                            )}
+
+                                        </p>
+
+                                        <p>
+
+                                            Páginas
+
+                                            ${Number(content.startPage)}
+
+                                            a
+
+                                            ${Number(content.endPage)}
+
+                                        </p>
+
+                                        <span class="badge ${
+                                            content.completed
+                                                ? "status-completed"
+                                                : "status-pending"
+                                        }">
+
+                                            ${content.completed
+                                                ? "Concluído"
+                                                : "Pendente"}
+
+                                        </span>
+
+                                    </div>
+
+                                `).join("")
+
+                                : `
+
+                                    <div class="delta-material-empty">
+
+                                        Nenhum conteúdo cadastrado.
+
+                                        Utilize o cadastro manual
+                                        ou a importação inteligente.
+
+                                    </div>
+
+                                `
+
+                            }
+
+                        </div>
+
+                    </details>
 
                 </article>
+
             `;
+
         }).join("");
+
+        /* Preserva os botões originais */
 
         container.querySelectorAll(
             "[data-material-action]"
         ).forEach(button => {
+
             button.addEventListener("click", () => {
+
                 handleAction(
+
                     button.dataset.materialAction,
+
                     button.dataset.id
+
                 );
+
             });
+
         });
+
+        /* Preserva a expansão durante atualizações */
+
+        container.querySelectorAll(
+            "[data-material-details]"
+        ).forEach(details => {
+
+            details.addEventListener("toggle", () => {
+
+                const id = details.dataset.materialDetails;
+
+                if (details.open) {
+
+                    expandedMaterials.add(id);
+
+                } else {
+
+                    expandedMaterials.delete(id);
+
+                }
+
+            });
+
+        });
+
     }
 
+    /* =====================================================
+       AÇÕES DOS MATERIAIS
+    ===================================================== */
+
     function handleAction(action, id) {
+
         const material = state().materials.find(
             item => item.id === id
         );
 
         if (!material) return;
 
+        /* Suspender ou reativar */
+
         if (action === "toggle") {
+
             material.active = material.active === false;
 
-            DS.commit("Situação do material atualizada.");
+            DS.commit(
+                "Situação do material atualizada."
+            );
+
         }
 
+        /* Editar total de páginas */
+
         if (action === "pages") {
+
             const answer = prompt(
+
                 "Informe o total de páginas do PDF:",
+
                 material.totalPages || ""
+
             );
 
             if (answer === null) return;
@@ -503,37 +1012,69 @@
             const pages = Number(answer);
 
             const highest = Math.max(
+
                 0,
+
                 ...getContents(id).map(
-                    content => Number(content.endPage) || 0
+
+                    content =>
+                        Number(content.endPage) || 0
+
                 )
+
             );
 
             if (
+
                 !Number.isInteger(pages) ||
+
                 pages < 1 ||
+
                 pages > 20000 ||
+
                 pages < highest
+
             ) {
+
                 DS.notify(
+
                     "Quantidade de páginas inválida.",
+
                     "error"
+
                 );
+
                 return;
+
             }
 
             material.totalPages = pages;
 
-            DS.commit("Total de páginas atualizado.");
+            DS.commit(
+                "Total de páginas atualizado."
+            );
+
         }
+
+        /* Adicionar conteúdo manualmente */
 
         if (action === "content") {
+
             addContent(material);
+
         }
+
     }
 
+    /* =====================================================
+       CADASTRO MANUAL DE CONTEÚDOS
+    ===================================================== */
+
     function addContent(material) {
-        const title = prompt("Título do conteúdo:");
+
+        const title = prompt(
+            "Título do conteúdo:"
+        );
 
         if (!title || !title.trim()) return;
 
@@ -543,71 +1084,137 @@
 
         if (subtitle === null) return;
 
-        const startInput = prompt("Página inicial do PDF:");
+        const startInput = prompt(
+            "Página inicial do PDF:"
+        );
 
         if (startInput === null) return;
 
-        const endInput = prompt("Página final do PDF:");
+        const endInput = prompt(
+            "Página final do PDF:"
+        );
 
         if (endInput === null) return;
 
         const startPage = Number(startInput);
+
         const endPage = Number(endInput);
 
         if (
+
             !Number.isInteger(startPage) ||
+
             !Number.isInteger(endPage) ||
+
             startPage < 1 ||
+
             endPage < startPage ||
+
             endPage > 20000 ||
+
             (
                 material.totalPages &&
                 endPage > material.totalPages
             )
+
         ) {
-            DS.notify("Intervalo de páginas inválido.", "error");
+
+            DS.notify(
+
+                "Intervalo de páginas inválido.",
+
+                "error"
+
+            );
+
             return;
+
         }
 
         const exists = getContents(material.id).some(
+
             item =>
+
                 normalize(item.title) === normalize(title) &&
+
                 item.startPage === startPage &&
+
                 item.endPage === endPage
+
         );
 
         if (exists) {
-            DS.notify("Conteúdo já cadastrado.", "error");
+
+            DS.notify(
+
+                "Conteúdo já cadastrado.",
+
+                "error"
+
+            );
+
             return;
+
         }
 
-        const totalPages = endPage - startPage + 1;
+        const totalPages =
+            endPage - startPage + 1;
 
         const speed = Math.max(
+
             1,
+
             Number(state().settings.readingSpeed) || 10
+
         );
 
         state().contents.push({
+
             id: DS.uid(),
+
             materialId: material.id,
+
             subjectId: material.subjectId,
+
             title: title.trim(),
+
             subtitle: subtitle.trim(),
+
             startPage,
+
             endPage,
+
             totalPages,
+
             pagesRead: 0,
-            estimatedMinutes: Math.ceil(totalPages / speed * 60),
+
+            estimatedMinutes:
+                Math.ceil(totalPages / speed * 60),
+
             completed: false,
+
             status: "pending",
+
             createdAt: DS.today()
+
         });
 
-        DS.commit("Conteúdo cadastrado com sucesso.");
+        expandedMaterials.add(
+            String(material.id)
+        );
+
+        DS.commit(
+            "Conteúdo cadastrado com sucesso."
+        );
+
     }
 
+    /* =====================================================
+       INICIALIZAÇÃO
+    ===================================================== */
+
     function init() {
+
         if (initialized || !window.DeltaStudy) return;
 
         DS = window.DeltaStudy;
@@ -618,32 +1225,92 @@
 
         render();
 
-        document.addEventListener("delta:updated", () => {
-            render();
-        });
+        document.addEventListener(
+            "delta:updated",
+            () => {
 
-        document.addEventListener("delta:page", event => {
-            if (event.detail?.page === "materials") {
                 render();
+
             }
-        });
+        );
+
+        document.addEventListener(
+            "delta:page",
+            event => {
+
+                const page = event.detail?.page;
+
+                if (page === "materials") {
+
+                    renderLibrary();
+
+                }
+
+                if (page === "material-manager") {
+
+                    renderManual();
+
+                }
+
+            }
+        );
+
+        console.log(
+
+            "DELTA STUDY — Materials " +
+
+            VERSION +
+
+            " carregado."
+
+        );
+
     }
 
+    /* =====================================================
+       API PÚBLICA
+    ===================================================== */
+
     window.DeltaMaterials = {
+
+        version: VERSION,
+
         init,
+
         importCatalog,
+
         getContents,
+
         getProgress,
+
         render,
+
+        renderManual,
+
+        renderLibrary,
+
+        renderCards,
+
         catalog
+
     };
 
-    document.addEventListener("delta:ready", init);
+    document.addEventListener(
+        "delta:ready",
+        init
+    );
 
     if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", init);
+
+        document.addEventListener(
+            "DOMContentLoaded",
+            init
+        );
+
     } else {
+
         init();
+
     }
 
 })();
