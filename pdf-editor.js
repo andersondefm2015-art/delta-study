@@ -401,7 +401,7 @@
           welcome.remove();
 }
 
-         Spage.prepend(panel);
+          page.prepend(panel);
 
         bindEvents();
         refreshMaterials();
