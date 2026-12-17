@@ -1443,7 +1443,7 @@
 
         DS = window.DeltaStudy;
 
-        if (!DS || !$('materials')) return;
+        if (!DS || !$('material-manager-intelligent')) return;
 
         initialized = true;
 
