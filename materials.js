@@ -1,7 +1,6 @@
-
 /* =====================================================
-   DELTA STUDY 1.1
-   MISSÃO 17.9.5.2
+   DELTA STUDY 1.2
+   MISSÃO 17.9.5.4
    BIBLIOTECA E CADASTRO DE MATERIAIS
 
    - Cadastro manual independente
@@ -14,12 +13,13 @@
 
     "use strict";
 
-    const VERSION = "1.1.0";
+    const VERSION = "1.2.0";
 
     let DS;
     let initialized = false;
 
     const expandedMaterials = new Set();
+    let renderSequence = 0;
 
     const catalog = [
         ["Direito Penal", "Caderno de Direito Penal", "Caderno_Direito_Penal_EAA (1).pdf"],
@@ -271,6 +271,28 @@
         style.id = "delta-materials-style";
 
         style.textContent = `
+
+            .delta-material-title { flex: 1; min-width: 0; }
+            .delta-material-toggle {
+                display: flex; align-items: center; gap: 12px;
+                text-align: left; color: inherit; font: inherit;
+                background: transparent; border: 0; padding: 4px 0;
+                cursor: pointer; max-width: 100%;
+            }
+            .delta-material-toggle:focus-visible {
+                outline: 2px solid #d8b66a; outline-offset: 4px;
+            }
+            .delta-material-chevron {
+                display: inline-block; width: 10px; height: 10px;
+                flex-shrink: 0; border-right: 2px solid #d8b66a;
+                border-bottom: 2px solid #d8b66a;
+                transform: rotate(45deg); margin: 0 4px 4px;
+            }
+            .delta-material-toggle[aria-expanded="true"] .delta-material-chevron {
+                transform: rotate(225deg); margin-bottom: 0;
+            }
+            .delta-material-details > summary[hidden],
+            .delta-material-details:not([open]) { display: none !important; }
 
             .delta-material-details {
                 margin-top: 20px;
@@ -713,7 +735,9 @@
 
         }
 
-        container.innerHTML = materials.map(material => {
+        const sequence = ++renderSequence;
+        container.innerHTML = materials.map((material, index) => {
+            const panelId = `delta-material-topics-${sequence}-${index}`;
 
             const progress = getProgress(material);
 
@@ -733,7 +757,15 @@
 
                     <div class="section-header">
 
-                        <h3>${esc(material.title)}</h3>
+                        <h3 class="delta-material-title">
+                            <button type="button" class="delta-material-toggle"
+                                aria-expanded="${isOpen}"
+                                aria-controls="${panelId}"
+                                data-material-toggle="${esc(material.id)}">
+                                <span>${esc(material.title)}</span>
+                                <span class="delta-material-chevron" aria-hidden="true"></span>
+                            </button>
+                        </h3>
 
                         <span class="badge">
 
@@ -834,21 +866,12 @@
                     </div>
 
                     <details
+                        id="${panelId}"
                         class="delta-material-details mt-20"
                         data-material-details="${esc(material.id)}"
                         ${isOpen ? "open" : ""}>
 
-                        <summary>
-
-                            <span>
-
-                                ▤ Conteúdos do material
-
-                                (${contents.length})
-
-                            </span>
-
-                        </summary>
+                        <summary hidden aria-hidden="true"></summary>
 
                         <div class="delta-material-details-body">
 
@@ -945,28 +968,21 @@
 
         });
 
-        /* Preserva a expansão durante atualizações */
-
-        container.querySelectorAll(
-            "[data-material-details]"
-        ).forEach(details => {
-
-            details.addEventListener("toggle", () => {
-
-                const id = details.dataset.materialDetails;
-
-                if (details.open) {
-
-                    expandedMaterials.add(id);
-
-                } else {
-
-                    expandedMaterials.delete(id);
-
-                }
-
+        /* Controle no título; mantém details e cartões originais. */
+        container.querySelectorAll("[data-material-toggle]").forEach(button => {
+            const details = $(button.getAttribute("aria-controls"));
+            if (!details) return;
+            const id = button.dataset.materialToggle;
+            function sync() {
+                button.setAttribute("aria-expanded", String(details.open));
+                if (details.open) expandedMaterials.add(id);
+                else expandedMaterials.delete(id);
+            }
+            button.addEventListener("click", () => {
+                details.open = !details.open;
+                sync();
             });
-
+            details.addEventListener("toggle", sync);
         });
 
     }
