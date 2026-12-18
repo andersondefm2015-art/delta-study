@@ -1,9 +1,8 @@
-
 /* =========================================================
    DELTA STUDY
    MISSÃO 17.9.4
    Editor Visual Inteligente de Sumários
-   Versão 1.0.0
+   Versão 1.1.0
 
    - Análise de PDF
    - Modalidades de organização
@@ -17,7 +16,7 @@
 (() => {
     'use strict';
 
-    const VERSION = '1.0.0';
+    const VERSION = '1.1.0';
 
     let DS;
     let initialized = false;
@@ -432,6 +431,7 @@
         `;
 
         select.value = editor.materialId;
+        if ($('dpe-statistics')) renderStatistics();
     }
 
     /* =====================================================
@@ -773,6 +773,27 @@
        VALIDAÇÃO
        ===================================================== */
 
+    function compareExisting(rows) {
+        const existing = (state().contents || []).filter(item =>
+            String(item.materialId) === editor.materialId);
+        const normalize = value => String(value || '').normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ');
+        const duplicates = [], conflicts = [];
+        for (const row of rows) {
+            for (const item of existing) {
+                const start = Number(item.startPage), end = Number(item.endPage);
+                const sameRange = start === Number(row.startPage) && end === Number(row.endPage);
+                if (sameRange && normalize(item.title) === normalize(row.title)) {
+                    duplicates.push({ rowId: row.id, title: row.title, existingTitle: item.title });
+                } else if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start ||
+                    (Number(row.startPage) <= end && Number(row.endPage) >= start)) {
+                    conflicts.push({ rowId: row.id, title: row.title, existingTitle: item.title });
+                }
+            }
+        }
+        return { existingCount: existing.length, duplicates, conflicts };
+    }
+
     function validate() {
 
         const selected = editor.rows.filter(
@@ -840,7 +861,10 @@
             }
         }
 
+        const comparison = compareExisting(valid);
+
         return {
+            ...comparison,
             selected,
             invalid,
             overlaps,
@@ -849,7 +873,9 @@
             valid:
                 selected.length > 0 &&
                 invalid.length === 0 &&
-                overlaps.length === 0
+                overlaps.length === 0 &&
+                comparison.duplicates.length === 0 &&
+                comparison.conflicts.length === 0
         };
     }
 
@@ -896,12 +922,31 @@
             </div>
 
             <div class="dpe-stat">
+                Conteúdos já cadastrados
+                <strong>${result.existingCount}</strong>
+            </div>
+            <div class="dpe-stat">
+                Duplicidades com cadastro
+                <strong>${result.duplicates.length}</strong>
+            </div>
+            <div class="dpe-stat">
+                Conflitos com cadastro
+                <strong>${result.conflicts.length}</strong>
+            </div>
+            <div class="dpe-stat">
                 Sobreposições detectadas
                 <strong>${result.overlaps.length}</strong>
             </div>
         `;
 
         const warnings = [];
+        if (result.duplicates.length) warnings.push(
+            'Duplicidades com o cadastro: ' + result.duplicates.length + '. Desmarque os conteúdos repetidos.');
+        if (result.conflicts.length) warnings.push(
+            'Conflitos com conteúdos existentes: ' + result.conflicts.length + '. Corrija ou desmarque os intervalos.');
+        [...result.duplicates, ...result.conflicts].slice(0, 10).forEach(item =>
+            warnings.push(item.title + ' × ' + item.existingTitle));
+
 
         if (editor.totalPages <= 0 ||
             !Number.isInteger(editor.totalPages)) {
@@ -1134,6 +1179,9 @@
             totalPages: editor.totalPages,
 
             uniquePages: result.uniquePages,
+            existingCount: result.existingCount,
+            duplicates: result.duplicates,
+            conflicts: result.conflicts,
 
             confirmed:
                 editor.confirmed && result.valid,
