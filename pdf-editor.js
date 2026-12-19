@@ -1,10 +1,10 @@
 /* =========================================================
    DELTA STUDY
-   MISSÃO 17.9.6.2
+   MISSÃO 17.9.6.3
    Editor Visual Inteligente de Sumários
-   Versão 1.2.0
+   Versão 1.3.0
 
-   - Análise de PDF
+   - Análise de PDF local e privado já vinculado
    - Modalidades de organização
    - Edição de títulos e subtítulos
    - Edição de intervalos
@@ -17,16 +17,19 @@
 (() => {
     'use strict';
 
-    const VERSION = '1.2.0';
+    const VERSION = '1.3.0';
+    const MAX_PDF_BYTES = 50 * 1024 * 1024;
 
     let DS;
     let initialized = false;
     let busy = false;
     let importing = false;
+    let libraryObserver;
 
     let editor = {
         materialId: '',
         file: null,
+        linkedSource: null,
         totalPages: 0,
         structure: null,
         mode: 'hierarchical',
@@ -57,10 +60,184 @@
         }
     }
 
-    function getMaterial() {
-        return state().materials.find(
-            item => String(item.id) === editor.materialId
+    function materialById(id) {
+        return (state().materials || []).find(
+            item => String(item.id) === String(id)
         );
+    }
+
+    function getMaterial() {
+        return materialById(editor.materialId);
+    }
+
+    function linkedReference(material) {
+        const link = material?.privatePdf;
+        if (!link?.ownerId || !link?.storagePath) return null;
+        return {
+            materialId: String(material.id),
+            ownerId: String(link.ownerId),
+            storagePath: String(link.storagePath),
+            filename: String(link.filename || material.filename || 'material.pdf')
+        };
+    }
+
+    function sameLink(reference) {
+        const current = linkedReference(materialById(reference.materialId));
+        return Boolean(current &&
+            current.ownerId === reference.ownerId &&
+            current.storagePath === reference.storagePath &&
+            current.filename === reference.filename);
+    }
+
+    async function requireLinkedSession(reference) {
+        const cloud = window.DeltaCloud;
+        if (!cloud || typeof cloud.session !== 'function' ||
+            typeof cloud.pdf !== 'function') {
+            throw new Error('A conexão com a biblioteca privada não está disponível.');
+        }
+
+        let user;
+        try {
+            user = await cloud.session();
+        } catch {
+            throw new Error('Entre novamente na sua conta em Configurações.');
+        }
+
+        if (!user?.id) {
+            throw new Error('Entre na sua conta em Configurações.');
+        }
+
+        if (String(user.id) !== reference.ownerId ||
+            !reference.storagePath.startsWith(String(user.id) + '/')) {
+            throw new Error('O PDF não pertence à conta conectada.');
+        }
+
+        if (!sameLink(reference)) {
+            throw new Error('O PDF vinculado foi alterado. Faça uma nova análise.');
+        }
+
+        return cloud;
+    }
+
+    async function downloadLinkedPDF(reference) {
+        const cloud = await requireLinkedSession(reference);
+        let response;
+
+        // Usa a API existente de URL assinada. Não torna o bucket público,
+        // não grava o endereço temporário e não envia o PDF novamente.
+        try {
+            const url = new URL(await cloud.pdf(reference.storagePath));
+            if (url.protocol !== 'https:' || url.username || url.password) {
+                throw new Error('Endereço inválido');
+            }
+            response = await fetch(url.href, {
+                cache: 'no-store',
+                credentials: 'omit',
+                redirect: 'error',
+                referrerPolicy: 'no-referrer'
+            });
+        } catch {
+            throw new Error('Não foi possível baixar o PDF privado. Confira a conexão e a sessão.');
+        }
+
+        if (!response.ok) {
+            throw new Error('Não foi possível acessar o PDF privado (HTTP ' + response.status + ').');
+        }
+
+        const length = Number(response.headers.get('content-length'));
+        if (length > MAX_PDF_BYTES) {
+            throw new Error('O PDF excede o limite de 50 MB.');
+        }
+
+        let blob;
+        try {
+            blob = await response.blob();
+        } catch {
+            throw new Error('Falha ao receber o PDF. Tente novamente.');
+        }
+
+        if (!blob.size || blob.size > MAX_PDF_BYTES ||
+            await blob.slice(0, 5).text() !== '%PDF-') {
+            throw new Error('O arquivo recebido não é um PDF válido de até 50 MB.');
+        }
+
+        await requireLinkedSession(reference);
+
+        const filename = /\.pdf$/i.test(reference.filename)
+            ? reference.filename : reference.filename + '.pdf';
+
+        return new File([blob], filename, { type: 'application/pdf' });
+    }
+
+    function updateLinkedControls() {
+        const reference = linkedReference(getMaterial());
+        const button = $('dpe-analyze-linked');
+        const info = $('dpe-linked-info');
+
+        if (button) {
+            button.disabled = busy || importing || !reference;
+        }
+
+        if (info) {
+            info.textContent = editor.linkedSource
+                ? 'Prévia do PDF vinculado: ' + editor.linkedSource.filename
+                : reference
+                    ? 'PDF vinculado: ' + reference.filename
+                    : 'Nenhum PDF privado vinculado a este material.';
+        }
+    }
+
+    function refreshLibraryButtons() {
+        const root = $('materials');
+        if (!root || !DS) return;
+
+        // O painel pertence ao módulo DeltaPDFLibrary. Acrescenta apenas
+        // uma ação; não recria os cartões e não altera os outros botões.
+        root.querySelectorAll('[data-ds-pdf-material]').forEach(panel => {
+            const id = String(panel.dataset.dsPdfMaterial || '');
+            const actions = panel.querySelector('.ds-pdf-actions');
+            if (!actions) return;
+
+            let button = actions.querySelector('[data-dpe-linked-analyze]');
+            const reference = linkedReference(materialById(id));
+            if (!reference) {
+                if (button) button.remove();
+                return;
+            }
+
+            if (!button) {
+                button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'secondary-button';
+                button.dataset.dpeLinkedAnalyze = 'true';
+                button.textContent = 'Analisar sumário do PDF vinculado';
+                button.addEventListener('click', () => analyzeLinkedPDF(id, true));
+                actions.appendChild(button);
+            }
+
+            button.disabled = busy || importing;
+        });
+    }
+
+    function observeLibrary() {
+        const root = $('materials');
+        if (!root || libraryObserver || typeof MutationObserver !== 'function') return;
+        libraryObserver = new MutationObserver(refreshLibraryButtons);
+        libraryObserver.observe(root, { childList: true, subtree: true });
+        refreshLibraryButtons();
+    }
+
+    function setControlsLocked(locked) {
+        [
+            'dpe-analyze', 'dpe-material', 'dpe-file', 'dpe-mode',
+            'dpe-total-pages', 'dpe-manual', 'dpe-reset'
+        ].forEach(id => {
+            if ($(id)) $(id).disabled = locked;
+        });
+        if ($('dpe-preview')) $('dpe-preview').inert = locked;
+        updateLinkedControls();
+        refreshLibraryButtons();
+        renderStatistics();
     }
 
     /* =====================================================
@@ -236,7 +413,7 @@
             </div>
 
             <div class="dpe-field">
-                <label>Selecionar PDF para análise</label>
+                <label>Selecionar PDF local para análise (opcional)</label>
 
                 <input
                     id="dpe-file"
@@ -248,6 +425,15 @@
                     A análise não envia novamente o PDF
                     para o Supabase.
                 </small>
+
+                <p class="dpe-muted" id="dpe-linked-info">
+                    Selecione um material para consultar o PDF vinculado.
+                </p>
+
+                <button id="dpe-analyze-linked" type="button"
+                    class="secondary-button" disabled>
+                    Analisar sumário do PDF vinculado
+                </button>
             </div>
 
             <div class="dpe-grid">
@@ -526,146 +712,143 @@
        ANÁLISE DO PDF
        ===================================================== */
 
-    async function analyzePDF() {
+    function analyzePDF() {
+        return runAnalysis(editor.materialId, false, false);
+    }
 
-        if (busy) return;
+    function analyzeLinkedPDF(materialId = editor.materialId, fromLibrary = false) {
+        return runAnalysis(String(materialId), true, fromLibrary);
+    }
 
-        if (!getMaterial()) {
+    async function runAnalysis(materialId, useLinked, fromLibrary) {
+        if (busy || importing) return false;
+
+        const target = materialById(materialId);
+        if (!target) {
             notify('Selecione um material.', 'error');
-            return;
+            return false;
         }
 
-        if (!editor.file) {
-            notify('Selecione o PDF para análise.', 'error');
-            return;
+        const reference = useLinked ? linkedReference(target) : null;
+
+        if (useLinked && !reference) {
+            notify('Vincule primeiro um PDF privado ao material.', 'error');
+            return false;
         }
 
-        if (editor.rows.length &&
-            !confirm('Substituir a prévia atual pela nova análise?')) {
-            return;
+        if (!useLinked && (!editor.file || editor.materialId !== String(materialId))) {
+            notify('Selecione o PDF local ou utilize o PDF vinculado.', 'error');
+            return false;
         }
 
         if (!window.DeltaPDFSummary ||
-            !window.DeltaPDFStructure) {
+            typeof window.DeltaPDFSummary.analyzeFile !== 'function' ||
+            !window.DeltaPDFStructure ||
+            typeof window.DeltaPDFStructure.organize !== 'function') {
+            notify('Módulos de análise indisponíveis.', 'error');
+            return false;
+        }
 
-            notify(
-                'Módulos de análise indisponíveis.',
-                'error'
-            );
-
-            return;
+        if (editor.rows.length &&
+            !confirm('Substituir a prévia atual pela nova análise? Os conteúdos cadastrados permanecem intactos.')) {
+            return false;
         }
 
         busy = true;
         invalidateConfirmation();
-        $('dpe-preview').inert = true;
-        renderStatistics();
-
-        $('dpe-analyze').disabled = true;
-        $('dpe-material').disabled = true;
-        $('dpe-file').disabled = true;
-        $('dpe-mode').disabled = true;
-        $('dpe-total-pages').disabled = true;
-        $('dpe-manual').disabled = true;
-        $('dpe-reset').disabled = true;
+        setControlsLocked(true);
 
         try {
+            if (fromLibrary) {
+                DS.navigate('material-manager');
+                $('dpe-root')?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+            }
 
-            setStatus('Analisando o sumário do PDF...');
+            let file = editor.file;
+            if (useLinked) {
+                setStatus('Carregando PDF privado: ' + reference.filename + '...');
+                notify('Carregando PDF vinculado. Aguarde...');
+                file = await downloadLinkedPDF(reference);
+            }
 
-            const summary =
-                await window.DeltaPDFSummary.analyzeFile(
-                    editor.file,
-                    { maxPages: 30 }
-                );
+            setStatus('Analisando o sumário do PDF: ' + file.name + '...');
+
+            const summary = await window.DeltaPDFSummary.analyzeFile(
+                file, { maxPages: 30 }
+            );
 
             setStatus('Organizando capítulos e subtópicos...');
 
-            const structure =
-                await window.DeltaPDFStructure.organize(
-                    summary
-                );
+            const structure = await window.DeltaPDFStructure.organize(summary);
 
-            const totalPages = Number(
+            // O total deve resultar da análise para PDFs vinculados.
+            const detectedPages = Number(
                 summary.totalPages ??
                 summary.numPages ??
                 summary.info?.numPages ??
                 summary.info?.totalPages ??
                 structure.totalPages ??
                 structure.statistics?.totalPages ??
-                getMaterial()?.totalPages ??
                 0
             );
+            const totalPages = detectedPages ||
+                (!useLinked ? Number(target.totalPages) || 0 : 0);
 
-            const mode = editor.mode === 'custom'
-                ? 'hierarchical'
-                : editor.mode;
+            if (useLinked && (!Number.isInteger(totalPages) || totalPages < 1)) {
+                throw new Error('Não foi possível identificar o total de páginas deste PDF. Utilize o cadastro manual ou confira o arquivo.');
+            }
 
-            const rows = extractRows(
-                structure.modes?.[mode]
-            );
+            const mode = editor.mode === 'custom' ? 'hierarchical' : editor.mode;
+            const rows = extractRows(structure.modes?.[mode]);
 
             if (!rows || !rows.length) {
-
                 throw new Error(
-                    'Nenhum conteúdo reconhecido. ' +
-                    'Utilize o cadastro manual ou confira o sumário.'
+                    'Nenhum conteúdo reconhecido. Verifique se o PDF possui sumário legível ou utilize o cadastro manual.'
                 );
             }
 
+            // Não trocar o material nem substituir a prévia até a leitura
+            // terminar e a sessão e o vínculo original serem revalidados.
+            if (useLinked) await requireLinkedSession(reference);
+            if (!materialById(materialId)) throw new Error('O material não está mais disponível.');
+
+            const nextRows = rows.map(normalizeRow);
+            editor.materialId = String(materialId);
+            editor.linkedSource = reference ? { ...reference, totalPages } : null;
+            editor.file = useLinked ? null : file;
             editor.structure = structure;
             editor.mode = mode;
-            $('dpe-mode').value = mode;
             editor.totalPages = totalPages;
-            editor.rows = rows.map(normalizeRow);
+            editor.rows = nextRows;
 
-            $('dpe-total-pages').value =
-                editor.totalPages || '';
+            $('dpe-material').value = editor.materialId;
+            $('dpe-mode').value = mode;
+            $('dpe-total-pages').value = totalPages || '';
+            if (useLinked) $('dpe-file').value = '';
+            $('dpe-search').value = '';
 
             invalidateConfirmation();
-
             render();
 
             setStatus(
-                editor.rows.length +
-                ' conteúdos identificados. Confira a prévia.'
+                editor.rows.length + ' conteúdos identificados' +
+                (useLinked ? ' no PDF vinculado' : '') +
+                '. Confira a prévia antes de importar.'
             );
-
             notify('Sumário analisado com sucesso.');
+            return true;
 
         } catch (error) {
-
-            console.error(
-                'DELTA STUDY — PDF Editor:',
-                error
-            );
-
-            setStatus(
-                error.message || 'Falha na análise.'
-            );
-
-            notify(
-                error.message || 'Falha na análise.',
-                'error'
-            );
+            // A prévia anterior não é substituída em caso de falha.
+            // Não incluir a URL assinada em logs ou notificações.
+            const message = error.message || 'Falha na análise.';
+            setStatus(message);
+            notify(message, 'error');
+            return false;
 
         } finally {
-
             busy = false;
-            $('dpe-preview').inert = false;
-            renderStatistics();
-
-            [
-                'dpe-analyze',
-                'dpe-material',
-                'dpe-file',
-                'dpe-mode',
-                'dpe-total-pages',
-                'dpe-manual',
-                'dpe-reset'
-            ].forEach(id => {
-                $(id).disabled = false;
-            });
+            setControlsLocked(false);
         }
     }
 
@@ -909,6 +1092,15 @@
 
         if (!material) return 'Selecione um material existente.';
 
+        if (editor.linkedSource) {
+            if (!sameLink(editor.linkedSource)) {
+                return 'O PDF vinculado mudou. Analise novamente antes de importar.';
+            }
+            if (editor.totalPages !== editor.linkedSource.totalPages) {
+                return 'O total da prévia deve corresponder ao total identificado no PDF vinculado.';
+            }
+        }
+
         if (!Array.isArray(s.contents) ||
             !Array.isArray(s.subjects) ||
             !s.subjects.some(item =>
@@ -1074,6 +1266,7 @@
         $('dpe-confirm').disabled = busy || importing || !result.valid;
         $('dpe-export').disabled = unavailable;
         $('dpe-import').disabled = unavailable || Boolean(problem);
+        updateLinkedControls();
 
         return result;
     }
@@ -1239,6 +1432,7 @@
                 getMaterial()?.title || '',
 
             filename:
+                editor.linkedSource?.filename ||
                 editor.file?.name ||
                 getMaterial()?.filename ||
                 '',
@@ -1320,7 +1514,7 @@
        Adiciona apenas conteúdos novos ao estado local.
        ===================================================== */
 
-    function importSelected() {
+    async function importSelected() {
 
         if (busy || importing) return;
 
@@ -1350,12 +1544,16 @@
         )) return;
 
         importing = true;
-        renderStatistics();
+        setControlsLocked(true);
 
         let saved = false;
         let added = 0;
 
         try {
+            // Confirma novamente a conta e o vínculo do PDF privado antes
+            // de gravar dados locais. A prévia não guarda credenciais.
+            if (editor.linkedSource) await requireLinkedSession(editor.linkedSource);
+
             // Revalidação final, imediatamente antes de salvar.
             const latest = getPreview();
             const latestProblem = importProblem();
@@ -1448,6 +1646,7 @@
             }
         } finally {
             importing = false;
+            setControlsLocked(false);
             render();
         }
     }
@@ -1476,6 +1675,7 @@
             editor.structure = null;
             editor.rows = [];
             editor.file = null;
+            editor.linkedSource = null;
 
             editor.totalPages = Number(
                 getMaterial()?.totalPages || 0
@@ -1503,6 +1703,7 @@
 
             editor.file =
                 event.target.files?.[0] || null;
+            editor.linkedSource = null;
 
             editor.structure = null;
             editor.rows = [];
@@ -1536,6 +1737,7 @@
         };
 
         $('dpe-analyze').onclick = analyzePDF;
+        $('dpe-analyze-linked').onclick = () => analyzeLinkedPDF(editor.materialId);
 
         $('dpe-manual').onclick = startManual;
 
@@ -1715,10 +1917,15 @@
         installStyles();
 
         createInterface();
+        observeLibrary();
 
         document.addEventListener(
             'delta:updated',
-            refreshMaterials
+            () => {
+                refreshMaterials();
+                observeLibrary();
+                refreshLibraryButtons();
+            }
         );
 
         document.addEventListener(
@@ -1726,8 +1933,11 @@
             event => {
 
                 if (event.detail?.page === 'material-manager') {
-
                     refreshMaterials();
+                }
+                if (event.detail?.page === 'materials') {
+                    observeLibrary();
+                    refreshLibraryButtons();
                 }
             }
         );
@@ -1748,6 +1958,7 @@
         init,
         validate,
         getPreview,
+        analyzeLinkedPDF,
         refresh: refreshMaterials
     };
 
