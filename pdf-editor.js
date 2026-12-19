@@ -1,8 +1,8 @@
 /* =========================================================
    DELTA STUDY
-   MISSÃO 17.9.4
+   MISSÃO 17.9.6.2
    Editor Visual Inteligente de Sumários
-   Versão 1.1.0
+   Versão 1.2.0
 
    - Análise de PDF
    - Modalidades de organização
@@ -10,17 +10,19 @@
    - Edição de intervalos
    - Cadastro manual
    - Validação de páginas
-   - Prévia sem alterar o histórico
+   - Prévia e exportação JSON
+   - Importação definitiva com validação e preservação do histórico
    ========================================================= */
 
 (() => {
     'use strict';
 
-    const VERSION = '1.1.0';
+    const VERSION = '1.2.0';
 
     let DS;
     let initialized = false;
     let busy = false;
+    let importing = false;
 
     let editor = {
         materialId: '',
@@ -376,19 +378,31 @@
 
                 </label>
 
-                <button
-                    id="dpe-export"
-                    type="button"
-                    class="primary-button"
-                    disabled
-                >
-                    Confirmar e baixar prévia
-                </button>
+                <div class="dpe-actions">
+                    <button
+                        id="dpe-import"
+                        type="button"
+                        class="primary-button"
+                        disabled
+                    >
+                        Importar conteúdos selecionados
+                    </button>
+
+                    <button
+                        id="dpe-export"
+                        type="button"
+                        class="secondary-button"
+                        disabled
+                    >
+                        Confirmar e baixar prévia
+                    </button>
+                </div>
 
                 <p class="dpe-muted">
-                    Nenhum conteúdo existente será alterado
-                    nesta etapa. A importação definitiva
-                    será habilitada na próxima missão.
+                    Somente conteúdos novos serão cadastrados.
+                    O histórico de estudos e os conteúdos anteriores
+                    serão preservados. A importação salva neste navegador;
+                    não anexa o PDF nem envia dados à nuvem.
                 </p>
 
             </div>
@@ -543,6 +557,9 @@
         }
 
         busy = true;
+        invalidateConfirmation();
+        $('dpe-preview').inert = true;
+        renderStatistics();
 
         $('dpe-analyze').disabled = true;
         $('dpe-material').disabled = true;
@@ -597,6 +614,8 @@
             }
 
             editor.structure = structure;
+            editor.mode = mode;
+            $('dpe-mode').value = mode;
             editor.totalPages = totalPages;
             editor.rows = rows.map(normalizeRow);
 
@@ -633,6 +652,8 @@
         } finally {
 
             busy = false;
+            $('dpe-preview').inert = false;
+            renderStatistics();
 
             [
                 'dpe-analyze',
@@ -879,6 +900,36 @@
         };
     }
 
+    // A prévia pode ser exportada sem alterar o catálogo.
+    // O cadastro definitivo exige um material e uma disciplina válidos,
+    // e deve usar o mesmo total de páginas já cadastrado na biblioteca.
+    function importProblem() {
+        const s = state();
+        const material = getMaterial();
+
+        if (!material) return 'Selecione um material existente.';
+
+        if (!Array.isArray(s.contents) ||
+            !Array.isArray(s.subjects) ||
+            !s.subjects.some(item =>
+                String(item.id) === String(material.subjectId))) {
+            return 'O material precisa estar vinculado a uma disciplina cadastrada.';
+        }
+
+        const total = Number(material.totalPages);
+        if (!Number.isInteger(total) || total < 1 || total > 20000) {
+            return 'Informe o total de páginas em Editar páginas, na biblioteca, antes de importar.';
+        }
+
+        if (editor.totalPages !== total) {
+            return 'O total de páginas da prévia (' + editor.totalPages +
+                ') difere do material cadastrado (' + total +
+                '). Confira o PDF e corrija o total antes de importar.';
+        }
+
+        return '';
+    }
+
     /* =====================================================
        CONFIRMAÇÃO
        ===================================================== */
@@ -893,6 +944,10 @@
 
         if ($('dpe-export')) {
             $('dpe-export').disabled = true;
+        }
+
+        if ($('dpe-import')) {
+            $('dpe-import').disabled = true;
         }
     }
 
@@ -940,6 +995,8 @@
         `;
 
         const warnings = [];
+        const problem = importProblem();
+        if (problem && editor.materialId && editor.rows.length) warnings.push(problem);
         if (result.duplicates.length) warnings.push(
             'Duplicidades com o cadastro: ' + result.duplicates.length + '. Desmarque os conteúdos repetidos.');
         if (result.conflicts.length) warnings.push(
@@ -1002,15 +1059,21 @@
                 </p>
             `).join('')
             : `
-                <p class="dpe-success">
-                    Nenhum conflito de páginas identificado.
+                <p class="${result.selected.length ? 'dpe-success' : 'dpe-muted'}">
+                    ${result.selected.length
+                        ? 'Nenhum conflito de páginas identificado nos conteúdos selecionados.'
+                        : 'Selecione pelo menos um conteúdo para conferir.'}
                 </p>
             `;
 
-        $('dpe-export').disabled =
-            !editor.confirmed ||
-            !result.valid ||
-            !getMaterial();
+        if (!result.valid && editor.confirmed) invalidateConfirmation();
+
+        const unavailable = busy || importing ||
+            !editor.confirmed || !result.valid || !getMaterial();
+
+        $('dpe-confirm').disabled = busy || importing || !result.valid;
+        $('dpe-export').disabled = unavailable;
+        $('dpe-import').disabled = unavailable || Boolean(problem);
 
         return result;
     }
@@ -1037,11 +1100,13 @@
         $('dpe-list').innerHTML = visible.map(row => {
 
             const index = editor.rows.indexOf(row);
+            const duplicate = result.duplicates.some(item => item.rowId === row.id);
+            const conflict = result.conflicts.some(item => item.rowId === row.id);
 
             return `
                 <div
                     class="dpe-row ${
-                        result.invalid.includes(row.id)
+                        (result.invalid.includes(row.id) || duplicate || conflict)
                             ? 'dpe-row-invalid'
                             : ''
                     }"
@@ -1059,6 +1124,10 @@
                         Conteúdo ${index + 1}
 
                     </label>
+
+                    <p class="dpe-warning" data-row-conflict ${duplicate || conflict ? '' : 'hidden'}>
+                        ${duplicate ? 'Conteúdo já cadastrado.' : conflict ? 'Conflito com páginas já cadastradas.' : ''}
+                    </p>
 
                     <div class="dpe-field">
 
@@ -1191,8 +1260,8 @@
             contents: result.selected.map(row => ({
                 title: row.title.trim(),
                 subtitle: row.subtitle.trim(),
-                startPage: row.startPage,
-                endPage: row.endPage,
+                startPage: Number(row.startPage),
+                endPage: Number(row.endPage),
                 totalPages:
                     row.endPage - row.startPage + 1,
                 level: row.level
@@ -1202,6 +1271,7 @@
 
     function exportPreview() {
 
+        if (busy || importing) return;
         const preview = getPreview();
 
         if (!preview.confirmed || !getMaterial()) {
@@ -1243,6 +1313,143 @@
             'Prévia confirmada e exportada. ' +
             'Nenhum conteúdo existente foi alterado.'
         );
+    }
+
+    /* =====================================================
+       IMPORTAÇÃO DEFINITIVA
+       Adiciona apenas conteúdos novos ao estado local.
+       ===================================================== */
+
+    function importSelected() {
+
+        if (busy || importing) return;
+
+        // Validar novamente: a biblioteca pode ter mudado desde a prévia.
+        const problem = importProblem();
+        const preview = getPreview();
+
+        if (problem || !preview.confirmed) {
+            const message = problem || 'Confira os conteúdos e confirme a prévia sem conflitos.';
+            invalidateConfirmation();
+            render();
+            setStatus(message);
+            notify(message, 'error');
+            return;
+        }
+
+        const material = getMaterial();
+
+        if (!confirm(
+            'Importar ' + preview.contents.length + ' conteúdo(s) novo(s) em "' +
+            (material.title || material.filename) + '"?\n\n' +
+            'PDF de referência: ' + (preview.filename || 'não selecionado (cadastro manual)') +
+            '\nTotal de páginas: ' + preview.totalPages +
+            '\n\nConfirme que os intervalos correspondem à edição correta do PDF. ' +
+            'Os conteúdos anteriores não serão substituídos. ' +
+            'Esta operação salva somente neste navegador.'
+        )) return;
+
+        importing = true;
+        renderStatistics();
+
+        let saved = false;
+        let added = 0;
+
+        try {
+            // Revalidação final, imediatamente antes de salvar.
+            const latest = getPreview();
+            const latestProblem = importProblem();
+            if (!latest.confirmed || latestProblem) {
+                throw new Error(latestProblem || 'A biblioteca mudou. Confira a prévia novamente.');
+            }
+
+            const s = state();
+            const target = getMaterial();
+            const previous = s.contents;
+            const speed = Math.max(1, Number(s.settings?.readingSpeed) || 10);
+            const safeSpeed = Number.isFinite(speed) ? speed : 10;
+            const materialIndex = s.materials.indexOf(target);
+            const usedIds = new Set(previous.map(item => String(item.id)));
+            const records = latest.contents.map(item => {
+                const id = DS.uid();
+                if (!id || usedIds.has(String(id))) {
+                    throw new Error('Não foi possível gerar um identificador único.');
+                }
+                usedIds.add(String(id));
+
+                return {
+                    id,
+                    materialId: target.id,
+                    subjectId: target.subjectId,
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    startPage: Number(item.startPage),
+                    endPage: Number(item.endPage),
+                    totalPages: item.totalPages,
+                    level: Number(item.level) || 0,
+                    order: materialIndex * 100000 + Number(item.startPage),
+                    initialLastPage: Number(item.startPage) - 1,
+                    lastPage: Number(item.startPage) - 1,
+                    initialCompleted: false,
+                    completed: false,
+                    pagesRead: 0,
+                    status: 'pending',
+                    estimatedMinutes: Math.ceil(item.totalPages / safeSpeed * 60),
+                    articles: [],
+                    lawName: '',
+                    createdAt: DS.today()
+                };
+            });
+
+            // O núcleo saveState() retorna true apenas após salvar o estado.
+            // Se falhar, restauramos a referência anterior sem alterar registros.
+            s.contents = previous.concat(records);
+            try {
+                if (DS.saveState() !== true) {
+                    throw new Error('Não foi possível salvar. Nenhum conteúdo novo foi mantido.');
+                }
+            } catch (error) {
+                s.contents = previous;
+                throw error;
+            }
+
+            saved = true;
+            added = records.length;
+            invalidateConfirmation();
+
+            // Atualiza módulos existentes pelo fluxo normal do Delta Study.
+            // Não recria o planejamento nem altera diretamente o histórico.
+            DS.refreshAll();
+
+            // Retira da prévia apenas as linhas efetivamente importadas.
+            // As linhas desmarcadas permanecem disponíveis para edição.
+            editor.rows = editor.rows.filter(row => !row.selected);
+
+            const message = added + ' conteúdo(s) importado(s) com sucesso. ' +
+                'Consulte Materiais de estudo.';
+            setStatus(message);
+            notify(message);
+
+        } catch (error) {
+            console.error('DELTA STUDY — Importação:', error);
+            if (saved) {
+                // Uma falha de renderização não desfaz um salvamento concluído.
+                invalidateConfirmation();
+                editor.rows = editor.rows.filter(row => !row.selected);
+                const message = added + ' conteúdo(s) salvo(s). ' +
+                    'Atualize a página para conferir a biblioteca.';
+                setStatus(message);
+                notify(message, 'error');
+            } else {
+                invalidateConfirmation();
+                const message = error.message || 'Falha na importação.';
+                setStatus(message);
+                notify(message, 'error');
+            }
+        } finally {
+            importing = false;
+            render();
+        }
     }
 
     /* =====================================================
@@ -1394,6 +1601,7 @@
         };
 
         $('dpe-export').onclick = exportPreview;
+        $('dpe-import').onclick = importSelected;
 
         $('dpe-list').addEventListener(
             'input',
@@ -1435,10 +1643,19 @@
 
                 const result = renderStatistics();
 
+                const duplicate = result.duplicates.some(item => item.rowId === row.id);
+                const conflict = result.conflicts.some(item => item.rowId === row.id);
                 container.classList.toggle(
                     'dpe-row-invalid',
-                    result.invalid.includes(row.id)
+                    result.invalid.includes(row.id) || duplicate || conflict
                 );
+                const warning = container.querySelector('[data-row-conflict]');
+                if (warning) {
+                    warning.hidden = !duplicate && !conflict;
+                    warning.textContent = duplicate
+                        ? 'Conteúdo já cadastrado.'
+                        : conflict ? 'Conflito com páginas já cadastradas.' : '';
+                }
 
                 const count =
                     container.querySelector(
