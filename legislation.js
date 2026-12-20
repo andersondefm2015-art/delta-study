@@ -1,7 +1,7 @@
 
 /* =====================================================
    DELTA STUDY 1.0
-   MISSÃO 17.9.9.2 — LEI SECA INTELIGENTE / VÍNCULOS POR CONTEÚDO
+   MISSÃO 17.9.9.3 — LEI SECA INTELIGENTE / ACESSO À FONTE OFICIAL
 ===================================================== */
 
 (() => {
@@ -127,7 +127,7 @@
 
         PNMA: {
             name: "Lei 6.938/1981 — Política Nacional do Meio Ambiente",
-            url: "https://www.planalto.gov.br/ccivil_03/leis/l6938.htm"
+            url: "https://www.planalto.gov.br/ccivil_03/leis/l6938compilada.htm"
         },
 
         FLORESTAL: {
@@ -166,6 +166,46 @@
         }
 
     };
+
+    // Usa o catálogo oficial antes de URLs guardadas em registros antigos.
+    function getReadingLinks(reading = {}) {
+        const name = norm(reading.law ?? reading.lawName);
+        const explicit = Object.prototype.hasOwnProperty.call(laws, reading.lawKey)
+            ? laws[reading.lawKey] : null;
+        const law = explicit && (!name || norm(explicit.name) === name)
+            ? explicit
+            : Object.values(laws).find(item => name && norm(item.name) === name);
+        let url;
+        try {
+            url = new URL(law?.url || reading.url || "");
+            if (url.protocol !== "https:" ||
+                !["www.planalto.gov.br", "planalto.gov.br"].includes(url.hostname) ||
+                !/^\/ccivil_03\//i.test(url.pathname) ||
+                url.username || url.password || url.port || url.search) return null;
+            url.hash = "";
+        } catch {
+            return null;
+        }
+        const fullUrl = url.href;
+        const raw = Array.isArray(reading.articles)
+            ? reading.articles.join(", ") : String(reading.articles ?? "");
+        const match = raw.match(/^\s*(?:arts?\.?|artigos?)\s*(\d+(?:\.\d{3})*)(?:[º°o])?(?:\s*-\s*([A-Za-z]+))?/i);
+        if (!match) return {fullUrl, articleUrl: null, firstArticle: null};
+        const number = match[1];
+        const suffix = match[2] ? "-" + match[2].toUpperCase() : "";
+        const article = number + suffix;
+        // Fragmento de texto: não depende de âncoras HTML inventadas.
+        // O navegador tenta localizar o texto, mas pode abrir o início da lei.
+        const variants = Number(number.replace(/\./g, "")) <= 9
+            ? ["Art. " + number + "º" + suffix,
+               "Art. " + number + "o" + suffix,
+               "Art. " + number + "°" + suffix,
+               "Art. " + article + "."]
+            : ["Art. " + article + ".", "Art. " + article + " -"];
+        url.hash = ":~:" + variants.map(text =>
+            "text=" + encodeURIComponent(text)).join("&");
+        return {fullUrl, articleUrl: url.href, firstArticle: "Art. " + article};
+    }
 
     /* =================================================
        MATRIZ INICIAL DE ASSUNTOS E ARTIGOS
@@ -728,29 +768,22 @@
     ================================================= */
 
     function toggleCompleted(id, completed) {
-
-        const item = state().legislation.find(
-            entry => entry.id === id
-        );
-
-        if (!item) return;
-
-        item.completed = Boolean(completed);
-
-        item.completedAt = completed
-            ? new Date().toISOString()
-            : null;
-
-        DS.commit(
-
-            completed
-
-                ? "Leitura da legislação concluída."
-
-                : "Leitura reaberta."
-
-        );
-
+        const item = state().legislation.find(entry => String(entry.id) === String(id));
+        if (!item) return false;
+        const next = Boolean(completed);
+        if (Boolean(item.completed) === next) return true;
+        const previousCompleted = item.completed;
+        const previousDate = item.completedAt;
+        item.completed = next;
+        item.completedAt = next ? new Date().toISOString() : null;
+        const saved = DS.commit(next
+            ? "Leitura da legislação concluída."
+            : "Leitura reaberta.");
+        if (!saved) {
+            item.completed = previousCompleted;
+            item.completedAt = previousDate;
+        }
+        return Boolean(saved);
     }
 
     /* =================================================
@@ -903,8 +936,8 @@
 
         root.innerHTML = items.map(item => {
 
-            const officialUrl =
-                laws[item.lawKey]?.url || "";
+            const links = getReadingLinks(item);
+            const officialUrl = links?.articleUrl || links?.fullUrl || "";
 
             return `
 
@@ -992,6 +1025,14 @@
 
                         ` : ""}
 
+                        ${links?.articleUrl ? `
+                            <a class="secondary-button"
+                                href="${esc(links.fullUrl)}"
+                                target="_blank" rel="noopener noreferrer">
+                                Lei completa
+                            </a>
+                            <small>O navegador tenta localizar ${esc(links.firstArticle)}.</small>
+                        ` : ""}
                         <button
                             type="button"
                             class="secondary-button"
@@ -1361,7 +1402,8 @@
     }
 
     window.DeltaLegislation = {
-        version: "1.1.0",
+        version: "1.2.0",
+        getReadingLinks,
         getAssociationsForContents,
         getCoverage,
 
