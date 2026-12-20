@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.7.2 — registro por disciplina e tarefa
+   Missão 17.9.8 — identificação e acompanhamento por disciplina
 ===================================================== */
 
 "use strict";
@@ -37,6 +37,56 @@ const DeltaDailyStudy = (() => {
         );
     }
 
+    function taskSubjectId(day, task) {
+        return task?.subjectId ?? day?.subjectId ?? null;
+    }
+
+    function daySubjects(day) {
+        if (!day || day.type !== "study") return [];
+        const items = new Map();
+        function add(id, task = null) {
+            if (id == null || id === "") return;
+            const key = String(id);
+            const item = items.get(key) || {
+                id,
+                name: state().subjects.find(subject => String(subject.id) === key)?.name ||
+                    task?.subjectName || DS.subjectName(id),
+                planned: 0, total: 0, completed: 0
+            };
+            if (task) {
+                item.planned += Math.max(0, Number(task.plannedMinutes || 0));
+                item.total++;
+                if (task.completed === true) item.completed++;
+            }
+            items.set(key, item);
+        }
+        for (const task of day.tasks || []) add(taskSubjectId(day, task), task);
+        if (!items.size) {
+            for (const id of day.subjectIds || []) add(id);
+            if (!items.size) add(day.subjectId);
+        }
+        return [...items.values()];
+    }
+
+    function dayLabel(day) {
+        if (!day) return "Nenhuma disciplina programada";
+        const subjects = daySubjects(day);
+        return subjects.length ? subjects.map(item => item.name).join(" • ") :
+            day.subjectName || "Nenhuma disciplina programada";
+    }
+
+    function subjectSummary(day) {
+        const subjects = daySubjects(day);
+        if (subjects.length <= 1) return "";
+        return subjects.map(item => `
+            <div class="result-item">
+                <small>${esc(item.name)}</small>
+                <strong>${item.completed}/${item.total} tarefas</strong>
+                <small>${formatMinutes(item.planned)} programados</small>
+            </div>
+        `).join("");
+    }
+
     function formatMinutes(minutes) {
 
         minutes = Math.max(
@@ -65,7 +115,7 @@ const DeltaDailyStudy = (() => {
                 !log.taskId &&
                 (
                     task.type === "simulation" ||
-                    log.subjectId === (task.subjectId ?? day.subjectId)
+                    String(log.subjectId) === String(taskSubjectId(day, task))
                 )
             )
             .reduce(
@@ -76,44 +126,49 @@ const DeltaDailyStudy = (() => {
     }
 
     function syncTaskLog(day, task) {
-
+        if (!task || task.id == null) return;
         const logs = state().studyLogs;
+        const previous = logs.find(log => log.taskId === task.id);
 
-        const previous = logs.find(
-            log => log.taskId === task.id
-        );
+        // Um registro antigo sem o campo de duração não deve ser apagado.
+        if (previous && task.actualMinutes == null) return;
 
         const minutes = Math.max(
             0,
-            Number(task.actualMinutes || 0) -
-            externalMinutes(day, task)
+            Number(task.actualMinutes || 0) - externalMinutes(day, task)
         );
+        if (!Number.isFinite(minutes)) return;
 
-        state().studyLogs = logs.filter(
-            log => log.taskId !== task.id
-        );
+        if (minutes <= 0) {
+            if (previous) state().studyLogs = logs.filter(log => log.taskId !== task.id);
+            return;
+        }
 
-        if (minutes <= 0) return;
-
-        state().studyLogs.push({
-
+        const next = {
+            ...previous,
             id: previous?.id || DS.uid(),
-
             taskId: task.id,
-
             date: day.date,
-
-            subjectId: task.subjectId ?? day.subjectId,
-
+            subjectId: taskSubjectId(day, task),
             type: task.type,
-
             title: task.title,
-
             minutes,
-
             source: "daily-study"
+        };
 
-        });
+        if (!previous) {
+            logs.push(next);
+            return;
+        }
+
+        // Conserva a posição do registro, seu ID e os campos de outros módulos.
+        const position = logs.indexOf(previous);
+        if (Object.keys(next).some(key => next[key] !== previous[key])) {
+            logs[position] = next;
+        }
+        if (logs.some((log, index) => index !== position && log.taskId === task.id)) {
+            state().studyLogs = logs.filter((log, index) => index === position || log.taskId !== task.id);
+        }
     }
 
     function reconcileLogs() {
@@ -1122,8 +1177,7 @@ const DeltaDailyStudy = (() => {
                             <p>
 
                                 ${esc(
-                                    day?.subjectName ||
-                                    "Estudo registrado"
+                                    day ? dayLabel(day) : "Estudo registrado"
                                 )}
 
                             </p>
@@ -1255,6 +1309,8 @@ const DeltaDailyStudy = (() => {
 
                 </div>
 
+                ${subjectSummary(day)}
+
                 ${tasks.length && progress === 100 ? `
 
                     <div class="result-item">
@@ -1292,11 +1348,7 @@ const DeltaDailyStudy = (() => {
 
             "daily-subject",
 
-            day
-
-                ? (DP.daySubjectLabel ? DP.daySubjectLabel(day) : day.subjectName)
-
-                : "Nenhuma disciplina programada"
+            dayLabel(day)
 
         );
 
@@ -1346,6 +1398,9 @@ const DeltaDailyStudy = (() => {
         }
 
         renderHistory();
+        document.dispatchEvent(new CustomEvent("delta:daily-date", {
+            detail: {date: currentDate()}
+        }));
     }
 
     /* =================================================
@@ -1479,7 +1534,7 @@ const DeltaDailyStudy = (() => {
                     if ($("question-subject")) {
 
                         $("question-subject").value =
-                            task.subjectId ?? getDay()?.subjectId ?? "";
+                            taskSubjectId(getDay(), task) ?? "";
 
                     }
 
@@ -1654,16 +1709,22 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.2 carregado."
+            "DELTA STUDY — study.js 1.3 carregado."
 
         );
     }
 
     return {
 
+        version: "1.3.0",
+
         init,
 
         render,
+
+        dayLabel,
+
+        daySubjects,
 
         getDay,
 
@@ -1698,5 +1759,5 @@ if (document.readyState === "complete") {
 }
 
 /* =====================================================
-   FIM DO STUDY.JS — VERSÃO 1.1
+   FIM DO STUDY.JS — VERSÃO 1.3
 ===================================================== */
