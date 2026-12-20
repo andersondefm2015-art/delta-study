@@ -2,7 +2,7 @@
    DELTA STUDY 1.0
    Inteligência aplicada à aprovação
    Núcleo principal da plataforma
-   Missão 17.9.7 — carga horária configurável
+   Missão 17.9.7.1 — carga horária na metodologia de estudo
 ===================================================== */
 
 "use strict";
@@ -679,6 +679,125 @@ const DeltaStudy = (() => {
 
     }
 
+    // A edição acontece no próprio formulário original de configurações.
+    // null = cálculo automático; 0 = bloco de estudo desativado.
+    const ACTIVITY_SETTINGS = [
+        { key: "jurisprudence", id: "jurisprudence-minutes", label: "Jurisprudência diária", fallback: 60, min: 0, automatic: false },
+        { key: "questions", id: "questions-minutes", label: "Questões diárias", fallback: 60, min: 0, automatic: false },
+        { key: "theory", id: "ds-minutes-theory", label: "Doutrina — PDF", fallback: null, min: 0, automatic: true },
+        { key: "law", id: "ds-minutes-law", label: "Lei seca", fallback: null, min: 0, automatic: true },
+        { key: "simulation", id: "ds-minutes-simulation", label: "Duração do simulado", fallback: null, min: 1, automatic: true }
+    ];
+
+    function validActivityMinutes(value, field) {
+        return value !== null && value !== undefined && value !== "" &&
+            Number.isInteger(Number(value)) && Number(value) >= field.min && Number(value) <= 1440;
+    }
+
+    function readActivitySettings() {
+        const saved = state.settings.activityTimes || {};
+        const result = {};
+        for (const field of ACTIVITY_SETTINGS) {
+            const value = saved[field.key];
+            const legacy = state.settings[field.key + "Minutes"];
+            result[field.key] = validActivityMinutes(value, field) ? Number(value)
+                : !field.automatic && validActivityMinutes(legacy, field) ? Number(legacy)
+                : field.fallback;
+        }
+        return result;
+    }
+
+    function renderActivitySettings() {
+        const form = $("settings-form");
+        if (!form) return;
+
+        // Os campos estáticos do index.html vinham marcados como readonly.
+        // Liberar apenas os minutos, sem alterar a regra de uma disciplina por dia.
+        const nextAnchor = $("simulation-interval");
+        const insertionPoint = form.querySelector('label[for="simulation-interval"]') ||
+            (nextAnchor?.parentNode === form ? nextAnchor : form.querySelector('button[type="submit"]'));
+        const values = readActivitySettings();
+
+        for (const field of ACTIVITY_SETTINGS) {
+            let input = $(field.id);
+
+            if (!input) {
+                const label = document.createElement("label");
+                label.htmlFor = field.id;
+                label.textContent = field.label + " (minutos)";
+
+                input = document.createElement("input");
+                input.id = field.id;
+                input.type = "number";
+
+                // O ponto de inserção fica no formulário, antes do intervalo
+                // entre simulados; caso o HTML varie, usar o fim do formulário.
+                const before = insertionPoint?.parentNode === form ? insertionPoint : null;
+                form.insertBefore(label, before);
+                form.insertBefore(input, before);
+            }
+
+            input.readOnly = false;
+            input.disabled = false;
+            input.removeAttribute("readonly");
+            input.removeAttribute("disabled");
+            input.type = "number";
+            input.min = String(field.min);
+            input.max = "1440";
+            input.step = "1";
+            input.required = !field.automatic;
+            if (field.automatic) input.placeholder = "Automático";
+            input.value = values[field.key] ?? "";
+        }
+
+        if (!$("ds-activity-times-help")) {
+            const help = document.createElement("small");
+            help.id = "ds-activity-times-help";
+            help.textContent = "60 minutos = 1 hora. Use 0 para desativar um bloco de estudo. Deixe doutrina, lei seca ou simulado em branco para calcular automaticamente. Se o total superar a disponibilidade diária, os tempos fixos serão reduzidos proporcionalmente.";
+            const before = insertionPoint?.parentNode === form ? insertionPoint : null;
+            form.insertBefore(help, before);
+
+            const reset = document.createElement("button");
+            reset.id = "ds-activity-times-reset";
+            reset.type = "button";
+            reset.className = "secondary-button";
+            reset.textContent = "Restaurar tempos padrão";
+            reset.addEventListener("click", () => {
+                for (const field of ACTIVITY_SETTINGS) {
+                    $(field.id).value = field.fallback ?? "";
+                }
+                notify("Valores padrão preenchidos. Clique em Salvar configurações para confirmar.");
+            });
+            form.insertBefore(reset, before);
+        }
+    }
+
+    function collectActivitySettings() {
+        const next = {};
+        for (const field of ACTIVITY_SETTINGS) {
+            const input = $(field.id);
+            if (!input || input.validity?.badInput) {
+                notify("Confira o tempo de " + field.label + ".", "error");
+                return null;
+            }
+            const raw = input.value.trim();
+            if (field.automatic && raw === "") {
+                next[field.key] = null;
+                continue;
+            }
+            if (!validActivityMinutes(raw, field)) {
+                notify("Informe um número inteiro de minutos válido para " + field.label + ".", "error");
+                return null;
+            }
+            next[field.key] = Number(raw);
+        }
+        if (["theory", "law", "jurisprudence", "questions"].every(key => next[key] === 0)) {
+            notify("Mantenha pelo menos uma atividade de estudo ativa.", "error");
+            return null;
+        }
+        return next;
+    }
+
     function renderSettings() {
 
         const settings = state.settings;
@@ -694,6 +813,8 @@ const DeltaStudy = (() => {
                 settings.availability[day];
 
         });
+
+        renderActivitySettings();
 
         $("simulation-interval").value =
             settings.simulationInterval;
@@ -782,9 +903,17 @@ const DeltaStudy = (() => {
 
                 }
 
+                const activityTimes = collectActivitySettings();
+                if (!activityTimes) return;
+
+                const previousSettings = state.settings;
                 state.settings = {
 
                     ...state.settings,
+
+                    activityTimes: { ...activityTimes },
+                    jurisprudenceMinutes: activityTimes.jurisprudence,
+                    questionsMinutes: activityTimes.questions,
 
                     startDate: $("start-date").value,
 
@@ -820,9 +949,11 @@ const DeltaStudy = (() => {
 
                 };
 
-                commit(
-                    "Configurações salvas com sucesso."
-                );
+                if (!commit("Configurações salvas. Gere novamente o planejamento para aplicar os novos tempos.")) {
+                    state.settings = previousSettings;
+                    return;
+                }
+                renderActivitySettings();
 
             }
         );
