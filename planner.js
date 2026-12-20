@@ -1,7 +1,7 @@
-
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
+   Missão 17.9.7 — carga horária configurável
    planner.js
 ===================================================== */
 
@@ -336,39 +336,91 @@ const DeltaPlanner = (() => {
        DISTRIBUIÇÃO DA CARGA HORÁRIA
     ================================================= */
 
-    function distributeMinutes(availableMinutes) {
+    // Os valores ausentes mantêm o comportamento da versão anterior.
+    // null = automático; zero = atividade desativada.
+    const ACTIVITY_FIELDS = [
+        ["theory", "Doutrina — PDF", true],
+        ["law", "Lei seca", true],
+        ["jurisprudence", "Jurisprudência — Delta Juris", false],
+        ["questions", "Questões", false],
+        ["simulation", "Simulado", true]
+    ];
 
+    function minuteValue(value, fallback, automatic = false, min = 0) {
+        if (value == null || value === "") {
+            return automatic ? null : fallback;
+        }
+        const number = Number(value);
+        return Number.isInteger(number) && number >= min && number <= 1440
+            ? number
+            : fallback;
+    }
+
+    function getActivityTimes() {
         const settings = state().settings;
-
-        const jurisprudence = 60;
-
-        const questions = 60;
-
-        const remaining = Math.max(
-            0,
-            availableMinutes -
-            jurisprudence -
-            questions
-        );
-
-        const theory = Math.round(
-            remaining *
-            clamp(
-                Number(settings.theoryPercentage ?? 67),
-                0,
-                100
-            ) / 100
-        );
-
-        const law = remaining - theory;
-
+        const saved = settings.activityTimes || {};
         return {
-            theory,
-            law,
-            jurisprudence,
-            questions
+            theory: minuteValue(saved.theory, null, true),
+            law: minuteValue(saved.law, null, true),
+            jurisprudence: minuteValue(saved.jurisprudence,
+                minuteValue(settings.jurisprudenceMinutes, 60)),
+            questions: minuteValue(saved.questions,
+                minuteValue(settings.questionsMinutes, 60)),
+            simulation: minuteValue(saved.simulation, null, true, 1)
+        };
+    }
+
+    // Reduz os tempos proporcionalmente se a disponibilidade não comportar
+    // todas as metas explícitas. O arredondamento conserva o total de minutos.
+    function fitMinutes(requested, limit) {
+        const total = Object.values(requested).reduce((sum, n) => sum + n, 0);
+        if (total <= limit) return { ...requested };
+        const parts = Object.entries(requested).map(([key, value]) => {
+            const exact = value * limit / total;
+            return { key, minutes: Math.floor(exact), fraction: exact % 1 };
+        });
+        let remaining = limit - parts.reduce((sum, part) => sum + part.minutes, 0);
+        parts.sort((a, b) => b.fraction - a.fraction);
+        for (const part of parts) {
+            if (remaining <= 0) break;
+            if (part.fraction > 0) {
+                part.minutes++;
+                remaining--;
+            }
+        }
+        return Object.fromEntries(parts.map(part => [part.key, part.minutes]));
+    }
+
+    function distributeMinutes(availableMinutes, subject = null) {
+        const settings = state().settings;
+        const limit = clamp(Math.round(Number(availableMinutes) || 0), 0, 1440);
+        const times = getActivityTimes();
+        const hasLaw = subject?.hasLegislation !== false;
+
+        const requested = {
+            theory: times.theory ?? 0,
+            law: hasLaw ? times.law ?? 0 : 0,
+            jurisprudence: times.jurisprudence,
+            questions: times.questions
         };
 
+        const result = fitMinutes(requested, limit);
+        const remaining = limit - Object.values(result).reduce((sum, n) => sum + n, 0);
+        const autoTheory = times.theory === null;
+        const autoLaw = hasLaw && times.law === null;
+
+        if (autoTheory && autoLaw) {
+            const rawPercentage = Number(settings.theoryPercentage ?? 67);
+            const percentage = Number.isFinite(rawPercentage) ? clamp(rawPercentage, 0, 100) : 67;
+            result.theory = Math.round(remaining * percentage / 100);
+            result.law = remaining - result.theory;
+        } else if (autoTheory) {
+            result.theory = remaining;
+        } else if (autoLaw) {
+            result.law = remaining;
+        }
+
+        return result;
     }
 
     /* =================================================
@@ -583,9 +635,10 @@ const DeltaPlanner = (() => {
 
     function createStudyDay(date, subject, minutes, plan) {
 
-        const distribution = distributeMinutes(
-            minutes
-        );
+        const distribution = distributeMinutes(minutes, subject);
+        const scheduledMinutes = Object.values(distribution)
+            .reduce((sum, value) => sum + value, 0);
+        if (!scheduledMinutes) return createRestDay(date, 0, minutes);
 
         const contents = selectTheory(
             subject.id,
@@ -593,13 +646,16 @@ const DeltaPlanner = (() => {
             plan
         );
 
-        const articles = selectLegislation(
-            subject.id,
-            contents
-        );
+        const topicContents = contents.length || distribution.theory > 0
+            ? contents
+            : getPendingContents(subject.id).slice(0, 1);
+
+        const articles = distribution.law > 0
+            ? selectLegislation(subject.id, topicContents)
+            : [];
 
         const topics = [...new Set(
-            contents.map(content => content.title)
+            topicContents.map(content => content.title).filter(Boolean)
         )];
 
         const tasks = [];
@@ -656,11 +712,11 @@ const DeltaPlanner = (() => {
 
         }
 
-        tasks.push(createTask(
+        if (distribution.jurisprudence > 0) tasks.push(createTask(
 
             "jurisprudence",
 
-            60,
+            distribution.jurisprudence,
 
             {
 
@@ -677,11 +733,11 @@ const DeltaPlanner = (() => {
 
         ));
 
-        tasks.push(createTask(
+        if (distribution.questions > 0) tasks.push(createTask(
 
             "questions",
 
-            60,
+            distribution.questions,
 
             {
 
@@ -712,7 +768,8 @@ const DeltaPlanner = (() => {
 
             subjectName: subject.name,
 
-            availableMinutes: minutes,
+            availableMinutes: scheduledMinutes,
+            capacityMinutes: minutes,
 
             tasks,
 
@@ -736,6 +793,8 @@ const DeltaPlanner = (() => {
 
     function createSimulationDay(date, minutes) {
 
+        const planned = Math.min(minutes, getActivityTimes().simulation ?? minutes);
+
         return {
 
             id: DS.uid(),
@@ -748,7 +807,8 @@ const DeltaPlanner = (() => {
 
             subjectName: "Simulado geral",
 
-            availableMinutes: minutes,
+            availableMinutes: planned,
+            capacityMinutes: minutes,
 
             tasks: [
 
@@ -756,7 +816,7 @@ const DeltaPlanner = (() => {
 
                     "simulation",
 
-                    minutes,
+                    planned,
 
                     {
 
@@ -777,7 +837,7 @@ const DeltaPlanner = (() => {
 
     }
 
-    function createRestDay(date, minutes = 0) {
+    function createRestDay(date, minutes = 0, capacity = minutes) {
 
         return {
 
@@ -791,7 +851,8 @@ const DeltaPlanner = (() => {
 
             subjectName: "Descanso",
 
-            availableMinutes: minutes,
+            availableMinutes: 0,
+            capacityMinutes: capacity,
 
             tasks: []
 
@@ -815,14 +876,15 @@ const DeltaPlanner = (() => {
 
             task.status === "in-progress" ||
 
-            Boolean(task.notes)
+            Boolean(task.notes) ||
+            Boolean(task.completedAt)
 
-        ) || state().studyLogs.some(log =>
+        ) || (state().studyLogs || []).some(log =>
 
-            log.date === day.date &&
-            Number(log.minutes || 0) > 0
+            log.date === day.date
 
-        );
+        ) || (state().questions || []).some(log => log.date === day.date)
+          || (state().simulations || []).some(log => log.date === day.date);
 
     }
 
@@ -910,7 +972,7 @@ const DeltaPlanner = (() => {
 
             }
 
-            if (minutes < 120) {
+            if (!Number.isFinite(minutes) || minutes <= 0) {
 
                 plan.push(
                     createRestDay(date, minutes)
@@ -964,13 +1026,16 @@ const DeltaPlanner = (() => {
 
         }
 
+        const previousPlan = state().planning;
         state().planning = plan.sort(
             (a, b) => a.date.localeCompare(b.date)
         );
 
-        return DS.commit(
+        const saved = DS.commit(
             `Planejamento de ${days} dias gerado.`
         );
+        if (!saved) state().planning = previousPlan;
+        return saved;
 
     }
 
@@ -1242,6 +1307,10 @@ const DeltaPlanner = (() => {
 
                     </h3>
 
+                    ${Number(day.capacityMinutes) > Number(day.availableMinutes)
+                        ? `<p class="muted">Tempo disponível não programado: ${DS.formatMinutes(day.capacityMinutes - day.availableMinutes)}.</p>`
+                        : ""}
+
                     ${day.tasks.map(task => `
 
                         <div class="content-card mb-10">
@@ -1439,6 +1508,105 @@ const DeltaPlanner = (() => {
        DISPONIBILIDADE POR DATA ESPECÍFICA
     ================================================= */
 
+    function renderActivityTimes() {
+        const form = $("settings-form");
+        if (!form) return;
+
+        if (!$("ds-activity-times-panel")) {
+            const panel = document.createElement("article");
+            panel.id = "ds-activity-times-panel";
+            panel.className = "content-card";
+            panel.innerHTML = `
+                <h3>Carga horária por atividade</h3>
+                <p>Defina a duração desejada de cada bloco, em minutos (60 = 1 hora). Digite 0 para desativar um bloco de estudo. Campos automáticos usam o tempo restante; o simulado automático usa o dia disponível.</p>
+                <form id="ds-activity-times-form">
+                    ${ACTIVITY_FIELDS.map(([key, title, automatic]) => `
+                        <label for="ds-minutes-${key}">${title} (minutos)</label>
+                        <input id="ds-minutes-${key}" type="number"
+                            min="${key === "simulation" ? 1 : 0}" max="1440" step="1"
+                            ${automatic ? 'placeholder="Automático"' : "required"}>
+                    `).join("")}
+                    <p>Se as metas ultrapassarem a disponibilidade do dia, o planejador reduzirá os blocos fixos proporcionalmente. Disciplinas sem legislação não recebem lei seca.</p>
+                    <div class="card-actions">
+                        <button type="submit" class="primary-button">Salvar carga horária</button>
+                        <button type="button" id="ds-activity-times-reset" class="secondary-button">Restaurar tempos padrão</button>
+                    </div>
+                </form>
+                <p id="ds-activity-times-status" role="status"></p>
+                <small>Salve e gere novamente o planejamento para aplicar os tempos aos dias sem registros de estudo. O histórico permanece intacto.</small>`;
+            form.insertAdjacentElement("afterend", panel);
+            lastActivityTimesSignature = null;
+
+            $("ds-activity-times-form").addEventListener("submit", event => {
+                event.preventDefault();
+                const next = {};
+                for (const [key, title, automatic] of ACTIVITY_FIELDS) {
+                    const raw = $("ds-minutes-" + key).value.trim();
+                    if (automatic && raw === "") {
+                        next[key] = null;
+                        continue;
+                    }
+                    const value = Number(raw);
+                    const min = key === "simulation" ? 1 : 0;
+                    if (!raw || !Number.isInteger(value) || value < min || value > 1440) {
+                        DS.notify("Tempo inválido: " + title + ".", "error");
+                        return;
+                    }
+                    next[key] = value;
+                }
+
+                // Não permita desligar absolutamente todos os blocos de estudo.
+                if (["theory", "law", "jurisprudence", "questions"].every(key => next[key] === 0)) {
+                    DS.notify("Mantenha pelo menos uma atividade de estudo ativa.", "error");
+                    return;
+                }
+                saveActivityTimes(next);
+            });
+            $("ds-activity-times-reset").addEventListener("click", () => {
+                if (!confirm("Restaurar os tempos padrão das atividades? O planejamento atual não será modificado.")) return;
+                saveActivityTimes({
+                    theory: null, law: null, jurisprudence: 60,
+                    questions: 60, simulation: null
+                });
+            });
+        }
+
+        updateActivityTimesInputs();
+    }
+
+    let lastActivityTimesSignature = null;
+
+    function updateActivityTimesInputs(force = false) {
+        const values = getActivityTimes();
+        const signature = JSON.stringify(values);
+        if (!force && signature === lastActivityTimesSignature) return;
+        lastActivityTimesSignature = signature;
+        for (const [key] of ACTIVITY_FIELDS) {
+            const field = $("ds-minutes-" + key);
+            if (field) field.value = values[key] ?? "";
+        }
+    }
+
+    function saveActivityTimes(next) {
+        const current = state().settings;
+        state().settings = {
+            ...current,
+            activityTimes: { ...next },
+            jurisprudenceMinutes: next.jurisprudence,
+            questionsMinutes: next.questions
+        };
+        // Salvar apenas as preferências, sem chamar rotinas que alteram o plano.
+        if (!DS.saveState()) {
+            state().settings = current;
+            return false;
+        }
+        DS.notify("Carga horária salva. Gere o planejamento para aplicar.");
+        updateActivityTimesInputs(true);
+        $("ds-activity-times-status").textContent =
+            "Configuração salva. Nenhuma tarefa existente foi modificada por esta operação.";
+        return true;
+    }
+
     function renderOverrides() {
 
         const form = $("settings-form");
@@ -1488,7 +1656,7 @@ const DeltaPlanner = (() => {
                     type="number"
                     min="0"
                     max="24"
-                    step="0.5"
+                    step="any"
                     value="4">
 
                 <div class="card-actions">
@@ -1537,15 +1705,13 @@ const DeltaPlanner = (() => {
 
                         hours < 0 ||
 
-                        hours > 24 ||
-
-                        (hours > 0 && hours < 2)
+                        hours > 24
 
                     ) {
 
                         DS.notify(
 
-                            "Informe uma data válida e 0 ou pelo menos 2 horas.",
+                            "Informe uma data válida e uma disponibilidade entre 0 e 24 horas.",
 
                             "error"
 
@@ -1783,6 +1949,7 @@ const DeltaPlanner = (() => {
         renderDailyPreview();
 
         renderOverrides();
+        renderActivityTimes();
 
         renderSubjectTargets();
 
@@ -1894,6 +2061,9 @@ const DeltaPlanner = (() => {
     }
 
     return {
+
+        version: "1.1.0",
+        getActivityTimes,
 
         init,
 
