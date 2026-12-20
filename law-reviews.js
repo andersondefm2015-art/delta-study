@@ -1,8 +1,8 @@
-/* DELTA STUDY — MISSÃO 17.9.11 — Revisões de Lei Seca v1.1.0.
+/* DELTA STUDY — MISSÃO 17.9.11.1 — Revisões de Lei Seca v1.1.1.
    Agenda somente leituras efetivamente registradas. Não modifica outras tarefas. */
 (() => {
     "use strict";
-    const VERSION="1.1.0", KEY="lawReviewSchedule";
+    const VERSION="1.1.1", KEY="lawReviewSchedule";
     const DEFAULTS=Object.freeze([7,15,30,60,90,120,180]);
     const WORKLOAD_DEFAULTS=Object.freeze({rate:30,share:50});
     const RATINGS={hard:"Difícil",normal:"Regular",easy:"Fácil"};
@@ -247,6 +247,28 @@
             .lr-controls{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin:12px 0}
             .lr-controls label{flex:1 1 155px}
             .lr-controls select,.lr-controls input{width:100%;box-sizing:border-box}
+            /* Isola os formulários do módulo das regras de grid e altura dos
+               formulários globais. Os filtros de pesquisa continuam em linha. */
+            .lr-panel form#lr-workload-form,.lr-panel form[data-lr-estimate],.lr-panel form[data-lr-form]{
+                display:grid!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:none!important;
+                grid-auto-rows:auto!important;align-content:start!important;align-items:start!important;justify-items:stretch!important;
+                gap:12px!important;width:100%!important;max-width:none!important;height:auto!important;min-height:0!important;
+                padding:0!important;margin:12px 0!important;box-sizing:border-box!important
+            }
+            .lr-panel form#lr-workload-form>label,.lr-panel form[data-lr-estimate]>label,.lr-panel form[data-lr-form]>label{
+                display:flex!important;flex-direction:column!important;justify-content:flex-start!important;align-items:stretch!important;
+                flex:none!important;gap:6px!important;grid-column:1!important;grid-row:auto!important;
+                width:100%!important;max-width:none!important;height:auto!important;min-height:0!important;min-width:0!important;
+                margin:0!important;padding:0!important;box-sizing:border-box!important;text-align:left!important
+            }
+            .lr-panel form#lr-workload-form>label>input,.lr-panel form[data-lr-estimate]>label>input,.lr-panel form[data-lr-form]>label>select{
+                display:block!important;width:100%!important;max-width:none!important;min-width:0!important;
+                margin:0!important;box-sizing:border-box!important
+            }
+            .lr-panel form#lr-workload-form>button,.lr-panel form[data-lr-estimate]>button,.lr-panel form[data-lr-form]>button{
+                grid-column:1!important;grid-row:auto!important;justify-self:start!important;align-self:start!important;
+                width:auto!important;max-width:100%!important;margin:0!important;white-space:normal!important
+            }
             .lr-row{padding:12px 0;border-bottom:1px solid #293747;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
             .lr-workload{margin-top:18px;padding-top:16px;border-top:1px solid #293747}
             .lr-workload details>summary{cursor:pointer}
