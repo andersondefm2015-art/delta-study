@@ -1,7 +1,7 @@
 
 /* =====================================================
    DELTA STUDY 1.0
-   MISSÃO 17.9.9.4.1 — LEI SECA / ORGANIZAÇÃO RECOLHÍVEL POR CONTEÚDO
+   MISSÃO 17.9.10 — LEI SECA / INTEGRAÇÃO COM REVISÕES
 ===================================================== */
 
 (() => {
@@ -287,8 +287,22 @@
         item.completed = completed;
         item.completedAt = completed ? (previous.completedAt || new Date().toISOString()) : null;
         if (ranges !== undefined) item.articleProgress = ranges;
-        const saved = DS.commit(message);
+        // A revisão espaçada é parte da mesma transação da leitura, quando
+        // o módulo está instalado. Falhas de salvamento revertem os dois.
+        let rollbackReview = () => {};
+        let saved = false;
+        try {
+            const reviews = window.DeltaLawReviews;
+            if (typeof reviews?.stageReadingChange === "function") {
+                rollbackReview = reviews.stageReadingChange(previous,item);
+            }
+            saved = DS.commit(message);
+        } catch (error) {
+            console.error("Delta Study — registro de leitura e revisão:",error);
+            DS.notify("Não foi possível registrar a leitura e sua revisão.","error");
+        }
         if (!saved) {
+            rollbackReview();
             Object.keys(item).forEach(key => {if (!(key in previous)) delete item[key]});
             Object.assign(item,previous);
         }
@@ -1676,7 +1690,7 @@
     }
 
     window.DeltaLegislation = {
-        version: "1.3.1",
+        version: "1.4.0",
         getReadingRate, parseArticleRange, formatArticleRange, mergeRanges, subtractRanges,
         getArticleProgress, getSegmentProgress, setSegmentProgress,
         getReadingLinks,
