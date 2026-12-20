@@ -1,7 +1,7 @@
 
 /* =====================================================
    DELTA STUDY 1.0
-   MISSÃO 17.9.9.3 — LEI SECA INTELIGENTE / ACESSO À FONTE OFICIAL
+   MISSÃO 17.9.9.4.1 — LEI SECA / ORGANIZAÇÃO RECOLHÍVEL POR CONTEÚDO
 ===================================================== */
 
 (() => {
@@ -205,6 +205,169 @@
         url.hash = ":~:" + variants.map(text =>
             "text=" + encodeURIComponent(text)).join("&");
         return {fullUrl, articleUrl: url.href, firstArticle: "Art. " + article};
+    }
+
+    /* Distribuição: apenas intervalos numéricos simples são divisíveis.
+       Incisos, letras, listas, capítulos e lei integral permanecem manuais. */
+    function getReadingRate(s = state()) {
+        const n = Number(s?.settings?.lawReadingSpeed);
+        return Number.isInteger(n) && n >= 1 && n <= 300 ? n : 20;
+    }
+
+    function parseArticleRange(articles) {
+        if (typeof articles !== "string") return null;
+        const number = "(\\d{1,6}|\\d{1,3}(?:\\.\\d{3}){1,2})";
+        const rx = new RegExp("^\\s*arts?\\.?\\s*" + number +
+            "[º°o]?\\s*(?:(?:a|até)\\s*" + number + "[º°o]?)?\\.?\\s*$", "i");
+        const match = articles.match(rx);
+        if (!match) return null;
+        const start = Number(match[1].replace(/\./g, ""));
+        const end = match[2] ? Number(match[2].replace(/\./g, "")) : start;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+            start < 1 || end < start || end > 1000000) return null;
+        return {start, end};
+    }
+
+    function formatArticleRange(start, end) {
+        const fmt = n => n.toLocaleString("pt-BR") + (n <= 9 ? "º" : "");
+        return start === end ? "Art. " + fmt(start) : "Arts. " + fmt(start) + " a " + fmt(end);
+    }
+
+    function mergeRanges(ranges, bounds) {
+        const clean = (Array.isArray(ranges) ? ranges : [])
+            .filter(item => Number.isSafeInteger(item?.start) &&
+                Number.isSafeInteger(item?.end) && item.start <= item.end)
+            .map(item => ({start: Math.max(item.start, bounds.start),
+                end: Math.min(item.end, bounds.end)}))
+            .filter(item => item.start <= item.end).sort((a,b) => a.start-b.start);
+        const result = [];
+        clean.forEach(item => {
+            const last = result[result.length-1];
+            if (last && item.start <= last.end+1) last.end = Math.max(last.end,item.end);
+            else result.push({...item});
+        });
+        return result;
+    }
+
+    function subtractRanges(bounds, ranges) {
+        const result = [];
+        let next = bounds.start;
+        mergeRanges(ranges, bounds).forEach(item => {
+            if (next < item.start) result.push({start:next,end:item.start-1});
+            next = item.end+1;
+        });
+        if (next <= bounds.end) result.push({start:next,end:bounds.end});
+        return result;
+    }
+
+    function getArticleProgress(item) {
+        const bounds = parseArticleRange(item?.articles);
+        if (!bounds) return null;
+        const ranges = item.completed === true ? [{...bounds}] :
+            mergeRanges(item.articleProgress, bounds);
+        const read = ranges.reduce((sum, part) => sum + part.end-part.start+1, 0);
+        const total = bounds.end-bounds.start+1;
+        return {...bounds, ranges, read, total, remaining:total-read,
+            pending:subtractRanges(bounds,ranges)};
+    }
+
+    function getSegmentProgress(item, start, end) {
+        const progress = getArticleProgress(item);
+        if (!progress || !Number.isInteger(start) || !Number.isInteger(end) ||
+            start < progress.start || end > progress.end || end < start) return null;
+        const ranges = mergeRanges(progress.ranges, {start,end});
+        const read = ranges.reduce((sum, part) => sum + part.end-part.start+1, 0);
+        return {read,total:end-start+1,
+            through:ranges[0]?.start === start ? ranges[0].end : start-1,
+            complete:read === end-start+1};
+    }
+
+    function persistReading(item, completed, ranges, message) {
+        const previous = {...item};
+        item.completed = completed;
+        item.completedAt = completed ? (previous.completedAt || new Date().toISOString()) : null;
+        if (ranges !== undefined) item.articleProgress = ranges;
+        const saved = DS.commit(message);
+        if (!saved) {
+            Object.keys(item).forEach(key => {if (!(key in previous)) delete item[key]});
+            Object.assign(item,previous);
+        }
+        return Boolean(saved);
+    }
+
+    // A associação só é concluída quando todos os números do intervalo
+    // original estão cobertos. Lacunas permanecem pendentes.
+    function setSegmentProgress(id, start, end, through, clear = false) {
+        const item = state().legislation.find(entry => String(entry.id) === String(id));
+        const progress = getArticleProgress(item);
+        if (!progress || !getSegmentProgress(item,start,end)) return false;
+        if (!clear && (!Number.isInteger(through) || through < start || through > end)) return false;
+        let ranges;
+        if (clear) {
+            ranges = progress.ranges.flatMap(part => {
+                if (part.end < start || part.start > end) return [part];
+                const next = [];
+                if (part.start < start) next.push({start:part.start,end:start-1});
+                if (part.end > end) next.push({start:end+1,end:part.end});
+                return next;
+            });
+        } else ranges = [...progress.ranges, {start,end:through}];
+        ranges = mergeRanges(ranges,progress);
+        const completed = !subtractRanges(progress,ranges).length;
+        return persistReading(item,completed,ranges,completed ?
+            "Leitura integral da associação concluída." :
+            clear ? "Progresso do trecho reaberto." : "Progresso da leitura registrado.");
+    }
+
+    function renderRateSettings() {
+        const page = $("settings");
+        if (!page) return;
+        let panel = $("law-rate-settings");
+        if (!panel) {
+            panel = document.createElement("article");
+            panel.id = "law-rate-settings";
+            panel.className = "panel";
+            panel.innerHTML = `
+                <h2>Planejamento de Lei Seca</h2>
+                <form id="law-rate-form">
+                    <label for="law-reading-speed">Velocidade estimada de leitura (artigos/hora)</label>
+                    <input id="law-reading-speed" type="number" min="1" max="300" step="1" required>
+                    <p><small>Estimativa para intervalos numéricos simples; artigos longos ou com letras,
+                    capítulos e leituras integrais exigem controle manual.</small></p>
+                    <button class="primary-button" type="submit">Salvar velocidade de Lei Seca</button>
+                </form>
+                <button class="secondary-button mt-10" id="law-redistribute" type="button">
+                    Redistribuir leituras pendentes</button>
+                <p><small>A redistribuição modifica apenas a Lei Seca dos dias de hoje em diante
+                ainda sem registros. Demais tarefas, disciplinas, horários e histórico são preservados.</small></p>`;
+            const form = $("settings-form");
+            const base = form?.closest("article");
+            if (base && base.parentElement === page) base.insertAdjacentElement("afterend",panel);
+            else page.appendChild(panel);
+            $("law-rate-form").addEventListener("submit",event => {
+                event.preventDefault();
+                const rate = Number($("law-reading-speed").value);
+                if (!Number.isInteger(rate) || rate < 1 || rate > 300) {
+                    DS.notify("Informe de 1 a 300 artigos por hora.","error"); return;
+                }
+                const s = state();
+                const previous = s.settings;
+                s.settings = {...s.settings,lawReadingSpeed:rate};
+                if (!DS.commit("Velocidade de Lei Seca salva. Redistribua as leituras para aplicá-la.")) {
+                    s.settings = previous;
+                    $("law-reading-speed").value = getReadingRate(s);
+                }
+            });
+            $("law-redistribute").addEventListener("click",() => {
+                if (typeof window.DeltaPlanner?.redistributeLawFuture !== "function") {
+                    DS.notify("Atualize o módulo de planejamento.","error"); return;
+                }
+                if (confirm("Redistribuir apenas as leituras de lei seca dos dias sem registros, sem alterar as demais atividades?")) {
+                    window.DeltaPlanner.redistributeLawFuture();
+                }
+            });
+        }
+        $("law-reading-speed").value = getReadingRate();
     }
 
     /* =================================================
@@ -772,18 +935,9 @@
         if (!item) return false;
         const next = Boolean(completed);
         if (Boolean(item.completed) === next) return true;
-        const previousCompleted = item.completed;
-        const previousDate = item.completedAt;
-        item.completed = next;
-        item.completedAt = next ? new Date().toISOString() : null;
-        const saved = DS.commit(next
-            ? "Leitura da legislação concluída."
-            : "Leitura reaberta.");
-        if (!saved) {
-            item.completed = previousCompleted;
-            item.completedAt = previousDate;
-        }
-        return Boolean(saved);
+        const bounds = parseArticleRange(item.articles);
+        return persistReading(item, next, bounds ? (next ? [bounds] : []) : undefined,
+            next ? "Leitura da legislação concluída." : "Leitura reaberta.");
     }
 
     /* =================================================
@@ -883,59 +1037,119 @@
        RENDERIZAÇÃO DOS REGISTROS
     ================================================= */
 
-    function renderCards() {
+    const lawOpenGroups = new Map();
 
-        const root = $("law-cards");
-
-        if (!root) return;
-
-        const subjectId = $("law-filter-subject").value;
-
-        const status = $("law-filter-status").value;
-
-        const search = norm($("law-search").value);
-
-        const items = state().legislation.filter(item => {
-
-            if (
-                subjectId &&
-                item.subjectId !== subjectId
-            ) return false;
-
-            if (
-                status === "completed" &&
-                !item.completed
-            ) return false;
-
-            if (
-                status === "pending" &&
-                item.completed
-            ) return false;
-
-            return norm(
-                item.topic + " " +
-                item.law + " " +
-                item.articles
-            ).includes(search);
-
+    function rememberLawGroups(container) {
+        if (!container) return;
+        container.querySelectorAll("details[data-law-group]").forEach(details => {
+            lawOpenGroups.set(details.dataset.lawGroup,details.open);
         });
+    }
 
-        if (!items.length) {
-
-            root.innerHTML = `
-
-                <div class="empty-state">
-                    Nenhuma legislação encontrada.
-                </div>
-
-            `;
-
-            return;
-
+    function groupLibraryReadings(items, s = state()) {
+        const index = buildAssociationIndex(s);
+        const resolved = new Map();
+        for (const [contentId, readings] of index.byContent) {
+            const content = index.byId.get(contentId)?.[0];
+            if (content) readings.forEach(item=>resolved.set(item,content));
         }
+        const subjects = new Map((s.subjects || []).map((subject,order)=>
+            [keyId(subject.id),{subject,order}]));
+        const contentOrder = new Map((s.contents || []).map((content,order)=>[content,order]));
+        const groups = new Map();
+        items.forEach(item => {
+            const subjectId = keyId(item.subjectId);
+            const known = subjects.get(subjectId);
+            let group = groups.get(subjectId);
+            if (!group) {
+                group = {
+                    key:JSON.stringify(["discipline",subjectId]),
+                    subjectId,name:known?.subject?.name || "Disciplina não identificada",
+                    order:known?.order ?? Number.MAX_SAFE_INTEGER,
+                    contents:new Map(),total:0,completed:0
+                };
+                groups.set(subjectId,group);
+            }
+            const content = resolved.get(item);
+            // Identificadores são essenciais para distinguir PDFs diferentes
+            // com títulos iguais. Vínculos antigos sem resolução ficam separados.
+            const id = keyId(item.contentId);
+            const contentKey = JSON.stringify(["content",subjectId,
+                content ? "resolved" : id ? "unresolved-id" : "unresolved-title",
+                content ? keyId(content.id) : id || topicKey(item.topic),
+                content || !id ? "" : topicKey(item.topic)]);
+            let topic = group.contents.get(contentKey);
+            if (!topic) {
+                topic = {
+                    key:contentKey,title:content?.title || item.topic || "Conteúdo sem título",
+                    order:content ? contentOrder.get(content) ?? Number.MAX_SAFE_INTEGER :
+                        Number.MAX_SAFE_INTEGER,
+                    unresolved:!content,items:[],completed:0,
+                    materialId:content?.materialId ?? null
+                };
+                group.contents.set(contentKey,topic);
+            }
+            topic.items.push(item);
+            group.total++;
+            if (item.completed === true) {topic.completed++;group.completed++;}
+        });
+        return [...groups.values()].sort((a,b)=>a.order-b.order).map(group=>({
+            ...group,contents:[...group.contents.values()].sort((a,b)=>a.order-b.order)
+        }));
+    }
 
-        root.innerHTML = items.map(item => {
+    function groupOpenAttribute(key) {
+        return lawOpenGroups.get(key) === true ? " open" : "";
+    }
 
+    function renderGroupedCards(items, subjectFilter, s = state()) {
+        const groups = groupLibraryReadings(items,s);
+        const countLabel = (complete,total) => complete + "/" + total +
+            (total === 1 ? " leitura concluída" : " leituras concluídas");
+
+        const contentHTML = (group, topic) => {
+            const duplicate = group.contents.some(other =>
+                other.key !== topic.key && topicKey(other.title) === topicKey(topic.title));
+            const material = duplicate ? (s.materials || []).find(item =>
+                topic.materialId != null && keyId(item.id) === keyId(topic.materialId)) : null;
+            return `
+                <details class="content-card mt-10" data-law-group="${esc(topic.key)}"${groupOpenAttribute(topic.key)}>
+                    <summary style="display:list-item;list-style:revert;cursor:pointer;padding:4px 0;line-height:1.55">
+                        <strong>${esc(topic.title)}</strong>
+                        <small style="display:block;margin-left:1.15em;color:inherit;opacity:.8">
+                            ${esc(countLabel(topic.completed,topic.items.length))}
+                            ${material ? " — " + esc(material.filename || material.name || "") : ""}
+                            ${topic.unresolved ? " — vínculo antigo sem conteúdo identificado" : ""}
+                        </small>
+                    </summary>
+                    <div class="mt-10">${topic.items.map(renderLawCard).join("")}</div>
+                </details>`;
+        };
+
+        return `<p><small>${items.length} ${items.length === 1 ? "leitura encontrada" : "leituras encontradas"}.
+            Selecione a seta para expandir o conteúdo.</small></p>` +
+            groups.map(group => {
+                const contents = group.contents.map(topic=>contentHTML(group,topic)).join("");
+                // Ao escolher uma disciplina no filtro, mostre diretamente seus
+                // conteúdos recolhíveis, sem um nível extra de navegação.
+                if (subjectFilter) return contents;
+                return `
+                    <details class="content-card mt-10" data-law-group="${esc(group.key)}"${groupOpenAttribute(group.key)}>
+                        <summary style="display:list-item;list-style:revert;cursor:pointer;padding:4px 0;line-height:1.55">
+                            <strong>${esc(group.name)}</strong>
+                            <small style="display:block;margin-left:1.15em;color:inherit;opacity:.8">
+                                ${group.contents.length} ${group.contents.length === 1 ? "conteúdo" : "conteúdos"} —
+                                ${esc(countLabel(group.completed,group.total))}
+                            </small>
+                        </summary>
+                        <div class="mt-10">${contents}</div>
+                    </details>`;
+            }).join("");
+    }
+
+    function renderLawCard(item) {
+
+            const progress = getArticleProgress(item);
             const links = getReadingLinks(item);
             const officialUrl = links?.articleUrl || links?.fullUrl || "";
 
@@ -976,6 +1190,9 @@
                         <strong>Leitura:</strong>
                         ${esc(item.articles)}
                     </p>
+                    ${progress ? `<p><small>Progresso: ${progress.read}/${progress.total} números de artigos registrados.
+                        ${progress.remaining ? `Próximo trecho pendente: ${esc(formatArticleRange(progress.pending[0].start,progress.pending[0].end))}.` : ""}
+                        </small></p>` : ""}
 
                     <label class="task-completion mt-10">
 
@@ -1048,7 +1265,61 @@
 
             `;
 
-        }).join("");
+    }
+
+    function renderCards() {
+
+        const root = $("law-cards");
+
+        if (!root) return;
+        rememberLawGroups(root);
+
+        const subjectId = $("law-filter-subject").value;
+
+        const status = $("law-filter-status").value;
+
+        const search = norm($("law-search").value);
+
+        const items = state().legislation.filter(item => {
+
+            if (
+                subjectId &&
+                keyId(item.subjectId) !== keyId(subjectId)
+            ) return false;
+
+            if (
+                status === "completed" &&
+                !item.completed
+            ) return false;
+
+            if (
+                status === "pending" &&
+                item.completed
+            ) return false;
+
+            return norm(
+                item.topic + " " +
+                item.law + " " +
+                item.articles
+            ).includes(search);
+
+        });
+
+        if (!items.length) {
+
+            root.innerHTML = `
+
+                <div class="empty-state">
+                    Nenhuma legislação encontrada.
+                </div>
+
+            `;
+
+            return;
+
+        }
+
+        root.innerHTML = renderGroupedCards(items,subjectId);
 
         root.querySelectorAll(
             "[data-law-completed]"
@@ -1056,10 +1327,10 @@
 
             input.addEventListener("change", () => {
 
-                toggleCompleted(
+                if (!toggleCompleted(
                     input.dataset.lawCompleted,
                     input.checked
-                );
+                )) input.checked = !input.checked;
 
             });
 
@@ -1088,6 +1359,7 @@
         const root = $("legislation-list");
 
         if (!root) return;
+        rememberLawGroups($("law-cards"));
 
         const stats = getStatistics();
 
@@ -1373,6 +1645,7 @@
 
         initialized = true;
 
+        renderRateSettings();
         render();
 
         document.addEventListener(
@@ -1389,6 +1662,7 @@
 
             event => {
 
+                if (event.detail?.page === "settings") renderRateSettings();
                 if (event.detail?.page === "legislation") {
 
                     render();
@@ -1402,7 +1676,9 @@
     }
 
     window.DeltaLegislation = {
-        version: "1.2.0",
+        version: "1.3.1",
+        getReadingRate, parseArticleRange, formatArticleRange, mergeRanges, subtractRanges,
+        getArticleProgress, getSegmentProgress, setSegmentProgress,
         getReadingLinks,
         getAssociationsForContents,
         getCoverage,
