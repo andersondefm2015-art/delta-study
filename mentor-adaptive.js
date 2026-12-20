@@ -1,9 +1,9 @@
 /* ============================================================
    DELTA STUDY
-   MISSAO 17.3.3 - PLANEJAMENTO ADAPTATIVO INTELIGENTE
-   Versao 1.0.0
+   MISSÃO 17.9.8 — PLANEJAMENTO ADAPTATIVO INTELIGENTE
+   Versão 1.1.0
 
-   Integracao:
+   Integração:
    - DeltaStudy
    - DeltaPlanner
    - DeltaMentorDiagnostics
@@ -14,7 +14,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "1.0.0";
+    const VERSION = "1.1.0";
 
     const ROOT_ID = "mentor-adaptive-root";
     const STYLE_ID = "mentor-adaptive-style";
@@ -181,7 +181,8 @@
         return array(state()?.studyLogs).some(log =>
             log.date === day.date &&
             number(log.minutes) > 0
-        );
+        ) || array(state()?.questions).some(item => item.date === day.date)
+          || array(state()?.simulations).some(item => item.date === day.date);
     }
 
     function protectedDay(day) {
@@ -217,19 +218,72 @@
         }) || null;
     }
 
+    // A propriedade da tarefa tem precedência sobre a disciplina de referência do dia.
+    // O fallback preserva registros antigos de uma única disciplina.
+    function taskSubjectId(day, task) {
+        return task?.subjectId ?? day?.subjectId ?? null;
+    }
+
+    function scheduledTask(task) {
+        return task && !["rescheduled", "cancelled"].includes(task.status);
+    }
+
+    function plannedMinutes(task) {
+        return Math.max(0, number(task.plannedMinutes ?? task.minutes));
+    }
+
+    function dayAllocations(day) {
+        if (day?.type !== "study") return [];
+        const items = new Map();
+        const tasks = array(day.tasks).filter(scheduledTask);
+        for (const task of tasks) {
+            const id = taskSubjectId(day, task);
+            if (id == null) continue;
+            const key = String(id);
+            const item = items.get(key) || {
+                subjectId: id, minutes: 0, hasLaw: false,
+                name: array(state()?.subjects).find(s => sameId(s.id, id))?.name ||
+                    task.subjectName || String(id)
+            };
+            item.minutes += plannedMinutes(task);
+            item.hasLaw ||= task.type === "law" || task.type === "legislation";
+            items.set(key, item);
+        }
+        // Compatibilidade com dias antigos que não possuem tarefas detalhadas.
+        if (!items.size && !array(day.tasks).length && day.subjectId != null) {
+            items.set(String(day.subjectId), {
+                subjectId: day.subjectId,
+                name: array(state()?.subjects).find(s => sameId(s.id, day.subjectId))?.name ||
+                    day.subjectName || String(day.subjectId),
+                minutes: Math.max(0, number(day.availableMinutes)),
+                hasLaw: false
+            });
+        }
+        return [...items.values()];
+    }
+
+    function applyAllocation(distribution, allocations) {
+        allocations.forEach(item =>
+            addDistribution(distribution, item.subjectId, item.minutes)
+        );
+    }
+
+    function sameSubjectSet(first, second) {
+        return first.length === second.length &&
+            first.every(id => second.some(other => sameId(id, other)));
+    }
+
     function pendingTasks(subjectId) {
         let total = 0;
 
         planningDays().forEach(day => {
             if (day.date >= today()) return;
 
-            if (!sameId(day.subjectId, subjectId)) return;
-
             array(day.tasks).forEach(task => {
+                if (!scheduledTask(task) || !sameId(taskSubjectId(day, task), subjectId)) return;
                 if (
                     task.completed !== true &&
-                    task.status !== "completed" &&
-                    task.status !== "cancelled"
+                    task.status !== "completed"
                 ) {
                     total++;
                 }
@@ -391,7 +445,7 @@
         }
 
         return {
-            label: "Manutencao",
+            label: "Manutenção",
             color: "#36b584"
         };
     }
@@ -405,11 +459,11 @@
 
         if (!data.questions.available) {
             reasons.push(
-                "Ampliar amostra de questoes"
+                "Ampliar amostra de questões"
             );
         } else if (data.questions.accuracy < 60) {
             reasons.push(
-                "Reforcar desempenho nas questoes"
+                "Reforçar desempenho nas questões"
             );
         }
 
@@ -418,7 +472,7 @@
             data.simulations.accuracy < 60
         ) {
             reasons.push(
-                "Reforcar desempenho nos simulados"
+                "Reforçar desempenho nos simulados"
             );
         }
 
@@ -428,7 +482,7 @@
                 data.simulations.total >= 0.4
         ) {
             reasons.push(
-                "Avaliar estrategia de respostas em branco"
+                "Avaliar estratégia de respostas em branco"
             );
         }
 
@@ -440,13 +494,13 @@
 
         if (data.reviews.late > 0) {
             reasons.push(
-                `${data.reviews.late} revisao(oes) vencida(s)`
+                `${data.reviews.late} revisão(ões) vencida(s)`
             );
         }
 
         if (data.reviews.today > 0) {
             reasons.push(
-                `${data.reviews.today} revisao(oes) para hoje`
+                `${data.reviews.today} revisão(ões) para hoje`
             );
         }
 
@@ -463,7 +517,7 @@
 
         if (data.contents.remainingPages > 0) {
             reasons.push(
-                `${data.contents.remainingPages} pagina(s) restante(s)`
+                `${data.contents.remainingPages} página(s) restante(s)`
             );
         }
 
@@ -617,41 +671,25 @@
     }
 
     function availableMinutes(day) {
-        if (
-            typeof DS.getAvailableMinutes === "function"
-        ) {
-            return Math.max(
-                0,
-                number(DS.getAvailableMinutes(day.date))
-            );
+        const tasks = array(day?.tasks);
+        if (tasks.length) {
+            return tasks.filter(scheduledTask)
+                .reduce((sum, task) => sum + plannedMinutes(task), 0);
         }
-
-        return Math.max(
-            0,
-            number(day.availableMinutes)
-        );
+        return Math.max(0, number(day?.availableMinutes,
+            number(DS.getAvailableMinutes?.(day?.date))));
     }
 
     function distributionFor(days, ranking) {
         const distribution = emptyDistribution(ranking);
-
-        days.forEach(day => {
-            if (day.type !== "study") return;
-
-            addDistribution(
-                distribution,
-                day.subjectId,
-                availableMinutes(day)
-            );
-        });
-
+        days.forEach(day => applyAllocation(distribution, dayAllocations(day)));
         return distribution;
     }
 
     function chooseAdaptiveSubject(
         ranking,
         distribution,
-        lastSubjectId
+        lastSubjectIds
     ) {
         if (!ranking.length) return null;
 
@@ -679,7 +717,7 @@
 
         if (candidates.length > 1) {
             const alternatives = candidates.filter(item =>
-                !sameId(item.subjectId, lastSubjectId)
+                !array(lastSubjectIds).some(id => sameId(item.subjectId, id))
             );
 
             if (alternatives.length) {
@@ -757,7 +795,7 @@
 
         if (!analysis || !analysis.ranking.length) {
             notify(
-                "Diagnostico ou disciplinas indisponiveis."
+                "Diagnóstico ou disciplinas indisponíveis."
             );
             return null;
         }
@@ -791,110 +829,105 @@
 
         const rows = [];
 
-        let lastSubjectId = planningDays()
-            .filter(day =>
-                day.date < start &&
-                day.type === "study"
-            )
-            .at(-1)?.subjectId ?? null;
+        const lastDay = planningDays()
+            .filter(day => day.date < start && day.type === "study")
+            .at(-1);
+        let lastSubjectIds = dayAllocations(lastDay).map(item => item.subjectId);
 
         const settings = state().settings || {};
-
         const reservedMinutes =
             number(settings.jurisprudenceMinutes, 60) +
             number(settings.questionsMinutes, 60);
 
-        const lockedDates = new Set(
-            days.filter(day =>
-                protectedDay(day) ||
-                availableMinutes(day) <= reservedMinutes
-            ).map(day => day.date)
-        );
+        const allocationByDate = new Map(days.map(day => [day.date, dayAllocations(day)]));
+        const active = activeSubjects();
 
-        // Considera dias protegidos na distribuicao.
+        function canSuggest(day, slots) {
+            if (protectedDay(day) || availableMinutes(day) <= reservedMinutes) return false;
+            if (!slots.length || slots.some(slot => slot.minutes <= 0)) return false;
+            if (slots.reduce((n, slot) => n + slot.minutes, 0) !== availableMinutes(day)) return false;
+            if (slots.some(slot => !ranking.some(item => sameId(item.subjectId, slot.subjectId)))) return false;
+            if (slots.length > ranking.length) return false;
+            const legalSlots = slots.filter(slot => slot.hasLaw).length;
+            return active.filter(subject => subject.hasLegislation !== false).length >= legalSlots;
+        }
+
+        const lockedDates = new Set(days.filter(day =>
+            !canSuggest(day, allocationByDate.get(day.date))
+        ).map(day => day.date));
+
+        // Os dias protegidos entram na comparação com suas cargas reais por disciplina.
         days.forEach(day => {
-            if (
-                lockedDates.has(day.date) &&
-                day.type === "study"
-            ) {
-                addDistribution(
-                    suggestedDistribution,
-                    day.subjectId,
-                    availableMinutes(day)
-                );
+            if (lockedDates.has(day.date)) {
+                applyAllocation(suggestedDistribution, allocationByDate.get(day.date));
             }
         });
 
         days.forEach(day => {
             const minutes = availableMinutes(day);
+            const original = allocationByDate.get(day.date);
+            const originalIds = original.map(item => item.subjectId);
+            const originalName = original.map(item => item.name).join(" • ") ||
+                day.subjectName || (day.type === "simulation" ? "Simulado" :
+                    day.type === "rest" ? "Descanso" : "—");
 
-            const locked = lockedDates.has(day.date);
+            let suggested = original;
+            let locked = lockedDates.has(day.date);
 
-            const currentSubject = ranking.find(item =>
-                sameId(item.subjectId, day.subjectId)
-            );
-
-            const originalName =
-                currentSubject?.name ||
-                day.subjectName ||
-                (
-                    day.type === "simulation"
-                        ? "Simulado"
-                        : day.type === "rest"
-                            ? "Descanso"
-                            : "-"
-                );
-
-            if (locked) {
-                rows.push({
-                    date: day.date,
-                    type: day.type,
-                    originalSubjectId: day.subjectId ?? null,
-                    originalName,
-                    suggestedSubjectId: day.subjectId ?? null,
-                    suggestedName: originalName,
-                    minutes,
-                    protected: true,
-                    changed: false
-                });
-
-                if (day.type === "study") {
-                    lastSubjectId = day.subjectId;
+            if (!locked) {
+                // Preserva a quantidade de disciplinas e os minutos de cada bloco.
+                // Primeiro reserva disciplinas aptas a receber os blocos de lei seca.
+                const trial = suggestedDistribution.map(item => ({ ...item }));
+                const chosen = new Set();
+                const bySlot = new Map();
+                const ordered = original.map((slot, i) => ({slot, i}))
+                    .sort((a, b) => Number(b.slot.hasLaw) - Number(a.slot.hasLaw));
+                for (const {slot, i} of ordered) {
+                    const candidates = ranking.filter(item => {
+                        if (chosen.has(String(item.subjectId))) return false;
+                        const subject = active.find(s => sameId(s.id, item.subjectId));
+                        return !slot.hasLaw || subject?.hasLegislation !== false;
+                    });
+                    const selected = chooseAdaptiveSubject(candidates, trial, lastSubjectIds);
+                    if (!selected) { locked = true; break; }
+                    chosen.add(String(selected.subjectId));
+                    const allocation = {...slot, subjectId: selected.subjectId, name: selected.name};
+                    bySlot.set(i, allocation);
+                    addDistribution(trial, allocation.subjectId, allocation.minutes);
                 }
 
-                return;
+                if (!locked) {
+                    suggested = original.map((slot, i) => bySlot.get(i));
+                }
+                // Se nenhum conjunto viável for encontrado, conservar o dia original.
+                applyAllocation(suggestedDistribution, suggested);
             }
 
-            const selected = chooseAdaptiveSubject(
-                ranking,
-                suggestedDistribution,
-                lastSubjectId
-            );
-
-            if (!selected) return;
-
-            addDistribution(
-                suggestedDistribution,
-                selected.subjectId,
-                minutes
+            const suggestedIds = suggested.map(item => item.subjectId);
+            const suggestedName = suggested.map(item => item.name).join(" • ") || originalName;
+            const changed = !locked && (
+                !sameSubjectSet(originalIds, suggestedIds) ||
+                original.some(slot => !suggested.some(item =>
+                    sameId(item.subjectId, slot.subjectId) && item.minutes === slot.minutes))
             );
 
             rows.push({
                 date: day.date,
                 type: day.type,
-                originalSubjectId: day.subjectId ?? null,
+                originalSubjectId: day.subjectId ?? originalIds[0] ?? null,
+                originalSubjectIds: originalIds,
                 originalName,
-                suggestedSubjectId: selected.subjectId,
-                suggestedName: selected.name,
+                originalAllocations: original.map(item => ({...item})),
+                suggestedSubjectId: suggestedIds[0] ?? day.subjectId ?? null,
+                suggestedSubjectIds: suggestedIds,
+                suggestedName,
+                suggestedAllocations: suggested.map(item => ({...item})),
                 minutes,
-                protected: false,
-                changed: !sameId(
-                    day.subjectId,
-                    selected.subjectId
-                )
+                protected: locked,
+                changed
             });
 
-            lastSubjectId = selected.subjectId;
+            if (day.type === "study") lastSubjectIds = suggestedIds;
         });
 
         const comparison = ranking.map(item => {
@@ -977,18 +1010,18 @@
 
         if (!proposal.changedDays) {
             notify(
-                "Nao existem alteracoes para aprovar."
+                "Não existem alterações para aprovar."
             );
             return false;
         }
 
         const confirmed = window.confirm(
             "Aprovar a proposta adaptativa?\n\n" +
-            "Dias com alteracao: " +
+            "Dias com alteração: " +
             proposal.changedDays +
-            "\n\nNesta etapa, a aprovacao nao modifica " +
+            "\n\nNesta etapa, a aprovação não modifica " +
             "o cronograma. A aplicacao depende da " +
-            "integracao com o planejador."
+            "integração com o planejador."
         );
 
         if (!confirmed) return false;
@@ -1001,7 +1034,7 @@
         render();
 
         notify(
-            "Proposta aprovada para integracao."
+            "Proposta aprovada para integração."
         );
 
         return true;
@@ -1202,7 +1235,7 @@
                 font-size: 13px;
             }
 
-            @media (max-width: 600px) {
+            @média (max-width: 600px) {
                 #${ROOT_ID} .ma-panel {
                     padding: 15px;
                 }
@@ -1334,7 +1367,7 @@
                     </summary>
 
                     <p class="ma-muted">
-                        Questoes:
+                        Questões:
                         ${item.questions.answered} respondidas.
                         Aproveitamento:
                         ${item.questions.accuracy == null
@@ -1359,11 +1392,11 @@
                         ${item.errors.pending}
                         <br>
 
-                        Revisoes vencidas:
+                        Revisões vencidas:
                         ${item.reviews.late}
                         <br>
 
-                        Paginas restantes:
+                        Páginas restantes:
                         ${item.contents.remainingPages}
                         <br>
 
@@ -1385,7 +1418,7 @@
                             <th>Disciplina</th>
                             <th>Atual</th>
                             <th>Sugerido</th>
-                            <th>Diferenca</th>
+                            <th>Diferença</th>
                         </tr>
                     </thead>
 
@@ -1449,7 +1482,7 @@
                             <th>Atual</th>
                             <th>Proposta</th>
                             <th>Carga</th>
-                            <th>Situacao</th>
+                            <th>Situação</th>
                         </tr>
                     </thead>
 
@@ -1462,10 +1495,14 @@
 
                                 <td>
                                     ${escape(row.originalName)}
+                                    ${row.originalAllocations?.length > 1 ? `<small class="ma-muted" style="display:block">${row.originalAllocations.map(item =>
+                                        escape(item.name) + ": " + minutesLabel(item.minutes)).join(" · ")}</small>` : ""}
                                 </td>
 
                                 <td>
                                     ${escape(row.suggestedName)}
+                                    ${row.suggestedAllocations?.length > 1 ? `<small class="ma-muted" style="display:block">${row.suggestedAllocations.map(item =>
+                                        escape(item.name) + ": " + minutesLabel(item.minutes)).join(" · ")}</small>` : ""}
                                 </td>
 
                                 <td>
@@ -1480,7 +1517,7 @@
                                     ${row.protected
                                         ? "Protegido"
                                         : row.changed
-                                            ? "Alteracao sugerida"
+                                            ? "Alteração sugerida"
                                             : "Mantido"}
                                 </td>
                             </tr>
@@ -1506,7 +1543,7 @@
                 <h3>Proposta adaptativa de planejamento</h3>
 
                 <p class="ma-muted">
-                    ${dateLabel(proposal.start)} ate
+                    ${dateLabel(proposal.start)} até
                     ${dateLabel(proposal.end)}
                 </p>
 
@@ -1517,7 +1554,7 @@
                     )}
 
                     ${card(
-                        "Alteracoes sugeridas",
+                        "Alterações sugeridas",
                         proposal.changedDays
                     )}
 
@@ -1543,18 +1580,18 @@
                     <div class="ma-warning">
                         Proposta aprovada manualmente.
                         O cronograma original permanece intacto.
-                        Aplicacao pendente da integracao
+                        Aplicação pendente da integração
                         com o DeltaPlanner.
                     </div>
                 ` : ""}
 
-                <h3>Comparativo de carga horaria</h3>
+                <h3>Comparativo de carga horária</h3>
 
                 ${renderComparison(proposal)}
 
                 <details>
                     <summary>
-                        Visualizar calendario completo
+                        Visualizar calendário completo
                     </summary>
 
                     ${renderCalendar(proposal)}
@@ -1583,8 +1620,8 @@
                 </div>
 
                 <p class="ma-muted">
-                    A aprovacao nesta versao nao altera
-                    tarefas, PDFs, revisoes ou registros.
+                    A aprovação nesta versão não altera
+                    tarefas, PDFs, revisões ou registros.
                 </p>
 
             </div>
@@ -1608,12 +1645,12 @@
                     <h2>Planejamento adaptativo inteligente</h2>
 
                     <p class="ma-muted">
-                        Aguardando o diagnostico avancado
+                        Aguardando o diagnóstico avancado
                         do Mentor.
                     </p>
 
                     <button data-ma-action="refresh">
-                        Atualizar analise
+                        Atualizar análise
                     </button>
                 </div>
             `;
@@ -1650,9 +1687,9 @@
                 <h2>Planejamento adaptativo inteligente</h2>
 
                 <p class="ma-muted">
-                    Distribuicao estrategica das disciplinas
-                    conforme desempenho, frequencia,
-                    erros, revisoes e conteudos restantes.
+                    Distribuição estratégica das disciplinas
+                    conforme desempenho, frequência,
+                    erros, revisões e conteúdos restantes.
                 </p>
 
                 <div class="ma-grid">
@@ -1683,7 +1720,7 @@
                     )}
 
                     ${card(
-                        "Revisoes vencidas",
+                        "Revisões vencidas",
                         lateReviews
                     )}
 
@@ -1691,7 +1728,7 @@
 
                 <div class="ma-warning">
                     O Mentor gera uma proposta independente.
-                    Nenhuma alteracao sera aplicada
+                    Nenhuma alteração será aplicada
                     automaticamente ao planejamento.
                 </div>
 
@@ -1705,7 +1742,7 @@
                     </button>
 
                     <button data-ma-action="refresh">
-                        Atualizar analise
+                        Atualizar análise
                     </button>
 
                 </div>
@@ -1713,7 +1750,7 @@
                 ${analysis.warnings.length ? `
                     <details>
                         <summary>
-                            Avisos do diagnostico
+                            Avisos do diagnóstico
                             (${analysis.warnings.length})
                         </summary>
 
@@ -1732,10 +1769,10 @@
                 <h3>Ranking adaptativo das disciplinas</h3>
 
                 <p class="ma-muted">
-                    Quanto maior a pontuacao,
-                    maior a necessidade sugerida de atencao.
+                    Quanto maior a pontuação,
+                    maior a necessidade sugerida de atenção.
                     Indicadores sem amostra suficiente
-                    nao recebem penalidade automatica.
+                    não recebem penalidade automática.
                 </p>
 
                 ${renderRanking(ranking)}
@@ -1782,6 +1819,9 @@
         getApprovedProposal,
 
         getPriorities: () =>
+            clone(analyze()?.ranking || []),
+
+        getRanking: () =>
             clone(analyze()?.ranking || []),
 
         isProposalCurrent: proposalIsCurrent
@@ -1862,5 +1902,5 @@
 })();
 
 /* ============================================================
-   FIM - MENTOR ADAPTIVE 1.0.0
+   FIM — MENTOR ADAPTIVE 1.1.0
    ============================================================ */
