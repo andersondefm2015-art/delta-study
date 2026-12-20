@@ -1,7 +1,7 @@
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
-   Missão 17.9.7.1 — carga horária na metodologia de estudo
+   Missão 17.9.7.2 — disciplinas por dia configuráveis
    planner.js
 ===================================================== */
 
@@ -133,6 +133,23 @@ const DeltaPlanner = (() => {
        HISTÓRICO E FREQUÊNCIA
     ================================================= */
 
+    function taskSubjectId(day, task) {
+        return task.subjectId ?? day.subjectId ?? null;
+    }
+
+    function daySubjectIds(day) {
+        if (!day) return [];
+        if (Array.isArray(day.subjectIds) && day.subjectIds.length) return day.subjectIds;
+        return [...new Set((day.tasks || []).map(task => taskSubjectId(day, task))
+            .filter(id => id != null).concat(day.subjectId == null ? [] : [day.subjectId]))];
+    }
+
+    function daySubjectLabel(day) {
+        if (!day) return "";
+        const ids = daySubjectIds(day);
+        return ids.length ? ids.map(id => DS.subjectName(id)).join(" • ") : day.subjectName;
+    }
+
     function lastStudyDate(subjectId, beforeDate, plan) {
 
         const actual = state().studyLogs
@@ -145,7 +162,7 @@ const DeltaPlanner = (() => {
 
         const planned = plan
             .filter(day =>
-                day.subjectId === subjectId &&
+                daySubjectIds(day).includes(subjectId) &&
                 day.date < beforeDate &&
                 day.type === "study"
             )
@@ -160,34 +177,22 @@ const DeltaPlanner = (() => {
     }
 
     function allocatedMinutes(subjectId, plan) {
-
-        return plan
-            .filter(day =>
-                day.subjectId === subjectId &&
-                day.type === "study"
-            )
-            .reduce(
-                (sum, day) =>
-                    sum + Number(day.availableMinutes || 0),
-                0
-            );
-
+        return plan.filter(day => day.type === "study")
+            .reduce((sum, day) => {
+                const tasks = day.tasks || [];
+                if (!tasks.length && day.subjectId === subjectId) {
+                    return sum + Number(day.availableMinutes || 0);
+                }
+                return sum + tasks.filter(task => taskSubjectId(day, task) === subjectId)
+                    .reduce((total, task) => total + Number(task.plannedMinutes || 0), 0);
+            }, 0);
     }
 
     function overdueTasks(subjectId, date, plan) {
-
-        return plan
-            .filter(day =>
-                day.subjectId === subjectId &&
-                day.date < date
-            )
-            .flatMap(day => day.tasks || [])
-            .filter(task =>
-                task.completed !== true &&
-                task.status !== "rescheduled" &&
-                task.status !== "cancelled"
-            );
-
+        return plan.filter(day => day.date < date)
+            .flatMap(day => (day.tasks || []).filter(task => taskSubjectId(day, task) === subjectId))
+            .filter(task => task.completed !== true &&
+                task.status !== "rescheduled" && task.status !== "cancelled");
     }
 
     /* =================================================
@@ -314,7 +319,7 @@ const DeltaPlanner = (() => {
 
     }
 
-    function chooseSubject(date, plan) {
+    function rankSubjects(date, plan) {
 
         const ranked = DS.activeSubjects()
             .map(subject =>
@@ -328,8 +333,11 @@ const DeltaPlanner = (() => {
                 )
             );
 
-        return ranked[0]?.subject || null;
+        return ranked.map(item => item.subject);
+    }
 
+    function chooseSubject(date, plan) {
+        return rankSubjects(date, plan)[0] || null;
     }
 
     /* =================================================
@@ -625,9 +633,9 @@ const DeltaPlanner = (() => {
 
     }
 
-    function createStudyDay(date, subject, minutes, plan) {
+    function createStudyDay(date, subject, minutes, plan, override = null) {
 
-        const distribution = distributeMinutes(minutes, subject);
+        const distribution = override || distributeMinutes(minutes, subject);
         const scheduledMinutes = Object.values(distribution)
             .reduce((sum, value) => sum + value, 0);
         if (!scheduledMinutes) return createRestDay(date, 0, minutes);
@@ -769,6 +777,79 @@ const DeltaPlanner = (() => {
 
         };
 
+    }
+
+    /* =================================================
+       DISTRIBUIÇÃO ENTRE DISCIPLINAS NO MESMO DIA
+    ================================================= */
+
+    function configuredSubjectsPerDay() {
+        const value = Number(state().settings.subjectsPerDay);
+        return Number.isInteger(value) && value >= 1 && value <= 100 ? value : 1;
+    }
+
+    function createMultiStudyDay(date, minutes, plan) {
+        const ranked = rankSubjects(date, plan);
+        const count = Math.min(configuredSubjectsPerDay(), ranked.length, Math.max(0, Math.floor(minutes)));
+        if (!count) return createRestDay(date, 0, minutes);
+        if (count === 1) return createStudyDay(date, ranked[0], minutes, plan);
+
+        // Somente disciplinas para as quais há pelo menos uma atividade viável.
+        const subjects = ranked.filter(subject => Object.values(distributeMinutes(minutes, subject))
+            .some(value => value > 0)).slice(0, count);
+        if (!subjects.length) return createRestDay(date, 0, minutes);
+
+        const budget = distributeMinutes(minutes, {hasLegislation: subjects.some(subject => subject.hasLegislation !== false)});
+        const allocations = subjects.map(subject => ({
+            subject, total: 0, blocks: {theory: 0, law: 0, jurisprudence: 0, questions: 0}
+        }));
+
+        // Lei seca só entra onde existe legislação. As metas são diárias,
+        // não são multiplicadas pelo número de disciplinas.
+        for (const type of ["law", "theory", "jurisprudence", "questions"]) {
+            const eligible = allocations.filter(item => type !== "law" || item.subject.hasLegislation !== false);
+            if (!eligible.length) continue;
+            const base = Math.floor(budget[type] / eligible.length);
+            let extra = budget[type] % eligible.length;
+            eligible.forEach(item => { item.blocks[type] = base; item.total += base; });
+            eligible.sort((a, b) => a.total - b.total);
+            for (const item of eligible) {
+                if (extra <= 0) break;
+                item.blocks[type]++;
+                item.total++;
+                extra--;
+            }
+        }
+
+        const blocks = allocations.filter(item => item.total > 0)
+            .map(item => createStudyDay(date, item.subject, item.total, plan, item.blocks));
+        if (!blocks.length) return createRestDay(date, 0, minutes);
+        if (blocks.length === 1) return {...blocks[0], capacityMinutes: minutes};
+
+        const tasks = blocks.flatMap(block => block.tasks.map(task => ({
+            ...task,
+            subjectName: block.subjectName,
+            title: block.subjectName + " — " + task.title
+        })));
+        // O campo antigo identifica somente uma disciplina de referência.
+        // As tarefas e subjectIds identificam todas as disciplinas reais.
+        // Priorizar uma disciplina jurídica para compatibilidade com
+        // versões antigas do adaptador de legislação.
+        const primary = blocks.find(block => subjects.find(s => s.id === block.subjectId)?.hasLegislation !== false)
+            || blocks[0];
+        return {
+            id: DS.uid(), date, type: "study",
+            subjectId: primary.subjectId,
+            subjectIds: blocks.map(block => block.subjectId),
+            subjectName: blocks.map(block => block.subjectName).join(" • "),
+            subjectAllocations: blocks.map(block => ({
+                subjectId: block.subjectId, subjectName: block.subjectName, minutes: block.availableMinutes
+            })),
+            availableMinutes: tasks.reduce((sum, task) => sum + Number(task.plannedMinutes || 0), 0),
+            capacityMinutes: minutes,
+            tasks,
+            createdAt: new Date().toISOString()
+        };
     }
 
     /* =================================================
@@ -993,28 +1074,7 @@ const DeltaPlanner = (() => {
 
             }
 
-            const subject = chooseSubject(date, plan);
-
-            if (!subject) {
-
-                plan.push(
-                    createRestDay(date, minutes)
-                );
-
-                continue;
-
-            }
-
-            plan.push(
-
-                createStudyDay(
-                    date,
-                    subject,
-                    minutes,
-                    plan
-                )
-
-            );
+            plan.push(createMultiStudyDay(date, minutes, plan));
 
         }
 
@@ -1292,9 +1352,7 @@ const DeltaPlanner = (() => {
                     <h3>
 
                         ${escape(
-                            day.subjectId
-                                ? DS.subjectName(day.subjectId)
-                                : day.subjectName
+                            daySubjectLabel(day)
                         )}
 
                     </h3>
@@ -1401,9 +1459,7 @@ const DeltaPlanner = (() => {
 
             "daily-subject",
 
-            day.subjectId
-                ? DS.subjectName(day.subjectId)
-                : day.subjectName
+            daySubjectLabel(day)
 
         );
 
@@ -1849,6 +1905,11 @@ const DeltaPlanner = (() => {
 
     function init() {
 
+        const description = document.querySelector("#planning > article > p");
+        if (description && /Planejamento automático de uma disciplina/i.test(description.textContent)) {
+            description.textContent = "Planejamento automático conforme sua disponibilidade e a quantidade de disciplinas configurada.";
+        }
+
         const generate = $("generate-plan");
 
         const reschedule = $("reschedule-plan");
@@ -1954,7 +2015,11 @@ const DeltaPlanner = (() => {
 
     return {
 
-        version: "1.1.1",
+        version: "1.2.0",
+        daySubjectIds,
+        daySubjectLabel,
+        taskSubjectId,
+        configuredSubjectsPerDay,
         getActivityTimes,
 
         init,
