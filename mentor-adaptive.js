@@ -1,7 +1,7 @@
 /* ============================================================
    DELTA STUDY
-   MISSÃO 17.9.8 — PLANEJAMENTO ADAPTATIVO INTELIGENTE
-   Versão 1.1.0
+   MISSÃO 17.9.9.6 — LEI SECA E PLANEJAMENTO ADAPTATIVO
+   Versão 1.2.0
 
    Integração:
    - DeltaStudy
@@ -14,7 +14,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "1.1.0";
+    const VERSION = "1.2.0";
 
     const ROOT_ID = "mentor-adaptive-root";
     const STYLE_ID = "mentor-adaptive-style";
@@ -35,7 +35,8 @@
         reviews: 10,
         priority: 10,
         contents: 10,
-        pending: 5
+        pending: 5,
+        law: 10
     });
 
     let DS = null;
@@ -159,6 +160,7 @@
 
         return (
             task.completed === true ||
+            task.lawStudyRecorded === true ||
             Boolean(task.completedAt) ||
             number(task.actualMinutes) > 0 ||
             [
@@ -401,6 +403,96 @@
         );
     }
 
+    // Catálogo atual, por vínculo. A mesma disposição em conteúdos distintos
+    // pode ser contabilizada mais de uma vez; não é uma contagem de artigos únicos.
+    const lawText = value => String(value ?? "").normalize("NFD")
+        .replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+    function lawMatches(row, item) {
+        const sameLaw = (row.lawKey && item.lawKey && row.lawKey===item.lawKey) ||
+            (lawText(row.law) && lawText(row.law)===lawText(item.law));
+        const articles = value => Array.isArray(value) ? value.join(", ") : value;
+        return sameLaw && lawText(articles(row.sourceArticles ?? row.articles)) ===
+            lawText(articles(item.articles));
+    }
+
+    function getLawMetrics(subjectId) {
+        const s = window.DeltaStudy?.getState?.();
+        const api = window.DeltaLegislation;
+        const discipline = array(s?.subjects).find(item=>sameId(item.id,subjectId));
+        const ready = typeof api?.getArticleProgress==="function" &&
+            typeof api?.getSegmentProgress==="function" && typeof api?.getReadingRate==="function" &&
+            Array.isArray(s?.legislation);
+        const empty = {available:false, reason:ready ? "Sem associações cadastradas" : "Módulo de Lei Seca indisponível",
+            totalAssociations:0,completedAssociations:0,pendingAssociations:0,
+            knownArticleTotal:0,knownArticleRead:0,knownArticlePending:0,
+            manualTotal:0,manualPending:0,manualCompleted:0,articleCompletion:null,
+            associationCompletion:null,estimatedMinutes:null,indicator:null,
+            overdueAssociations:0,overdueBlocks:0,rate:null};
+        if (!ready || subjectId == null) return empty;
+        if (discipline?.hasLegislation === false) return {...empty,reason:"Disciplina sem bloco de lei seca"};
+        const rate = api.getReadingRate(s);
+        const items = array(s.legislation).filter(item=>sameId(item?.subjectId,subjectId));
+        if (!items.length) return {...empty,rate};
+        const result = {...empty,available:true,reason:null,rate,totalAssociations:items.length};
+        const byId = new Map();
+        let unfinished = 0;
+        for (const item of items) {
+            if (item.id != null) byId.set(String(item.id),item);
+            if (item.completed===true) result.completedAssociations++;
+            else result.pendingAssociations++;
+            const progress = api.getArticleProgress(item);
+            if (progress) {
+                result.knownArticleTotal+=progress.total;
+                result.knownArticleRead+=progress.read;
+                result.knownArticlePending+=progress.remaining;
+                unfinished+=progress.remaining/progress.total;
+            } else {
+                result.manualTotal++;
+                if (item.completed===true) result.manualCompleted++;
+                else {result.manualPending++;unfinished++;}
+            }
+        }
+        result.associationCompletion = result.completedAssociations/items.length*100;
+        result.articleCompletion = result.knownArticleTotal
+            ? result.knownArticleRead/result.knownArticleTotal*100 : null;
+        // A fração pendente média de cada vínculo compõe um indicador moderado.
+        // Ausência de catálogo não é uma falha nem pontua automaticamente.
+        result.indicator=clamp(unfinished/items.length*100);
+        result.estimatedMinutes=result.knownArticleTotal
+            ? Math.ceil(result.knownArticlePending/rate*60) : null;
+        const currentDate=window.DeltaStudy?.today?.();
+        const overdue=new Set();
+        for (const day of array(s.planning)) {
+            if (!currentDate || !day?.date || day.date>=currentDate) continue;
+            for (const task of array(day.tasks)) {
+                const id=task?.subjectId ?? (array(day.subjectIds).length>1 ? null : day.subjectId);
+                if (!scheduledTask(task) || !sameId(id,subjectId) ||
+                    !["law","legislation"].includes(task.type)) continue;
+                let blockPending=false;
+                for (const row of array(task.articles)) {
+                    if (row.lawPurpose==="review") continue;
+                    for (const associationId of array(row.associationIds)) {
+                        const item=byId.get(String(associationId));
+                        if (!item || item.completed===true || !lawMatches(row,item)) continue;
+                        const segment=api.getSegmentProgress(item,row.rangeStart,row.rangeEnd);
+                        const progress=api.getArticleProgress(item);
+                        // Um intervalo inválido não é prova de atraso; apenas
+                        // referências integrais antigas ou manuais são avaliadas sem limites.
+                        const whole=task.lawPlanVersion!==1 || row.manual===true;
+                        if (segment ? !segment.complete :
+                            whole && (progress ? progress.remaining>0 : true)) {
+                            overdue.add(String(associationId));
+                            blockPending=true;
+                        }
+                    }
+                }
+                if (blockPending) result.overdueBlocks++;
+            }
+        }
+        result.overdueAssociations=overdue.size;
+        return result;
+    }
+
     function weightedScore(indicators) {
         let total = 0;
         let usedWeight = 0;
@@ -418,7 +510,8 @@
             score: usedWeight > 0
                 ? Math.round(total / usedWeight)
                 : 0,
-            coverage: usedWeight
+            coverage: Math.round(usedWeight / (Object.values(WEIGHTS).reduce((a,b)=>a+b,0) -
+                    (indicators.law == null ? WEIGHTS.law : 0)) * 100)
         };
     }
 
@@ -527,6 +620,11 @@
             );
         }
 
+        if (data.law?.available && data.law.pendingAssociations > 0) {
+            reasons.push("Lei seca: "+data.law.pendingAssociations+" vínculo(s) pendente(s)");
+            if (data.law.overdueAssociations) reasons.push(data.law.overdueAssociations+" vínculo(s) com leitura anterior pendente");
+        }
+
         if (!reasons.length) {
             reasons.push(
                 "Manter continuidade dos estudos"
@@ -581,6 +679,7 @@
         };
 
         const pending = pendingTasks(subject.id);
+        const law = getLawMetrics(subject.id);
 
         const indicators = {
             questions: questions.score,
@@ -592,7 +691,8 @@
                 number(subject.priority, 2) / 4 * 100
             ),
             contents: contentsIndicator(diagnostic?.contents),
-            pending: clamp(pending * 10)
+            pending: clamp(pending * 10),
+            law: law.indicator
         };
 
         const weighted = weightedScore(indicators);
@@ -612,7 +712,8 @@
             reviews,
             study,
             contents,
-            pending
+            pending,
+            law
         };
 
         result.reasons = buildReasons(result);
@@ -1235,7 +1336,7 @@
                 font-size: 13px;
             }
 
-            @média (max-width: 600px) {
+            @media (max-width: 600px) {
                 #${ROOT_ID} .ma-panel {
                     padding: 15px;
                 }
@@ -1323,6 +1424,53 @@
         `;
     }
 
+    function renderLawDashboard(ranking) {
+        const rows=ranking.filter(item=>item.law?.available)
+            .slice().sort((a,b)=>b.law.overdueAssociations-a.law.overdueAssociations ||
+                b.law.knownArticlePending-a.law.knownArticlePending ||
+                a.name.localeCompare(b.name,"pt-BR"));
+        const missing=ranking.length-rows.length;
+        if (!rows.length) return `<div class="ma-panel">
+            <h3>Diagnóstico de Lei Seca</h3>
+            <p class="ma-muted">Nenhum catálogo de legislação disponível nas disciplinas ativas. Não há penalidade no ranking por ausência de vínculos.</p>
+        </div>`;
+        const sum=key=>rows.reduce((total,item)=>total+item.law[key],0);
+        const rate=rows[0].law.rate;
+        const estimate=sum("knownArticleTotal")>0
+            ? minutesLabel(Math.ceil(sum("knownArticlePending")/rate*60)) : "Sem estimativa";
+        return `<div class="ma-panel">
+            <h3>Diagnóstico de Lei Seca</h3>
+            <div class="ma-grid">
+                ${card("Vínculos pendentes",sum("pendingAssociations"))}
+                ${card("Leituras anteriores pendentes",sum("overdueAssociations"))}
+                ${card("Números de artigos pendentes",sum("knownArticlePending"))}
+                ${card("Tempo estimado (trechos numéricos)",estimate)}
+            </div>
+            <p class="ma-muted">Velocidade configurada: ${rate} artigos/hora.
+                ${sum("manualPending")} vínculo(s) pendente(s) de extensão indeterminada, não incluído(s) na estimativa.
+                O progresso representa os números de artigos por associação cadastrada, não artigos únicos;
+                referências sobrepostas podem aparecer em mais de um vínculo.</p>
+            <p class="ma-muted">Atraso: vínculo com leitura programada em data anterior e ainda não registrada,
+                identificado por vínculo explícito; leituras antigas sem identificação não são inferidas.
+                ${missing ? missing+" disciplina(s) sem indicador de lei seca aplicável." : ""}</p>
+            <div class="ma-table-wrap"><table>
+                <thead><tr>
+                    <th>Disciplina</th><th>Artigos registrados</th><th>Vínculos pendentes</th>
+                    <th>Leitura anterior pendente</th><th>Manuais pendentes</th><th>Tempo estimado</th>
+                </tr></thead><tbody>
+                ${rows.map(item=>`<tr>
+                    <td>${escape(item.name)}</td>
+                    <td>${item.law.knownArticleTotal ?
+                        item.law.knownArticleRead+"/"+item.law.knownArticleTotal+" ("+percentage(item.law.articleCompletion)+")" : "Não quantificável"}</td>
+                    <td>${item.law.pendingAssociations}/${item.law.totalAssociations}</td>
+                    <td>${item.law.overdueAssociations}</td>
+                    <td>${item.law.manualPending}</td>
+                    <td>${item.law.estimatedMinutes==null ? "—" : minutesLabel(item.law.estimatedMinutes)}</td>
+                </tr>`).join("")}
+                </tbody></table></div>
+        </div>`;
+    }
+
     function renderRanking(ranking) {
         if (!ranking.length) {
             return `
@@ -1400,6 +1548,11 @@
                         ${item.contents.remainingPages}
                         <br>
 
+                        Lei seca:
+                        ${item.law?.available ?
+                            "Indicador de pendência "+Math.round(item.law.indicator)+"/100 · "+item.law.pendingAssociations+" vínculo(s) pendente(s)"
+                            : "Sem indicador aplicável (não pontua)"}
+                        <br>
                         Cobertura dos indicadores:
                         ${item.coverage}%
                     </p>
@@ -1653,6 +1806,7 @@
                         Atualizar análise
                     </button>
                 </div>
+                ${renderLawDashboard(activeSubjects().map(subject=>({name:subject.name,law:getLawMetrics(subject.id)})))}
             `;
 
             return;
@@ -1689,7 +1843,7 @@
                 <p class="ma-muted">
                     Distribuição estratégica das disciplinas
                     conforme desempenho, frequência,
-                    erros, revisões e conteúdos restantes.
+                    erros, revisões, conteúdos restantes e lei seca.
                 </p>
 
                 <div class="ma-grid">
@@ -1764,6 +1918,8 @@
 
             </div>
 
+            ${renderLawDashboard(ranking)}
+
             <div class="ma-panel">
 
                 <h3>Ranking adaptativo das disciplinas</h3>
@@ -1773,6 +1929,7 @@
                     maior a necessidade sugerida de atenção.
                     Indicadores sem amostra suficiente
                     não recebem penalidade automática.
+                    A Lei Seca acrescenta peso 10 à base anterior de 100 quando há catálogo aplicável.
                 </p>
 
                 ${renderRanking(ranking)}
@@ -1802,6 +1959,7 @@
         version: VERSION,
         config: CONFIG,
         weights: WEIGHTS,
+        getLawMetrics,
 
         init,
         render,
@@ -1902,5 +2060,5 @@
 })();
 
 /* ============================================================
-   FIM — MENTOR ADAPTIVE 1.1.0
+   FIM — MENTOR ADAPTIVE 1.2.0
    ============================================================ */
