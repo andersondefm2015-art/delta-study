@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.9.3 — acesso à Lei Seca pela Missão do dia
+   Missão 17.9.9.4 — leitura por trechos
 ===================================================== */
 
 "use strict";
@@ -684,6 +684,21 @@ const DeltaDailyStudy = (() => {
             Array.isArray(day.subjectIds) && day.subjectIds.length > 1) ||
             typeof api?.getAssociationsForContents !== "function") return rows;
 
+        if (task.lawPlanVersion === 1) {
+            // Programação já dimensionada: nunca acrescentar a leitura integral
+            // do catálogo ou vínculos extras por fora do orçamento do bloco.
+            const items = new Map(state().legislation.filter(item =>
+                String(item.subjectId) === String(subjectId)).map(item => [String(item.id),item]));
+            return rows.map(row => {
+                const source = {...row,articles:row.sourceArticles ?? row.articles};
+                const associations = [...new Set((row.associationIds || []).map(String))]
+                    .map(id=>items.get(id)).filter(item=>item && sameReading(source,item))
+                    .filter(item=>row.manual === true ||
+                        api.getSegmentProgress?.(item,row.rangeStart,row.rangeEnd));
+                return {...row,associations};
+            });
+        }
+
         const topics = [...(Array.isArray(task.topics) ? task.topics : []),
             ...snapshots.map(item => item.title)].filter(Boolean);
         const topicKeys = new Set(topics.map(lawTopicKey));
@@ -747,6 +762,48 @@ const DeltaDailyStudy = (() => {
         return rows;
     }
 
+    function renderLawProgress(row, item, future) {
+        const api = window.DeltaLegislation;
+        const segment = api?.getSegmentProgress?.(item,row.rangeStart,row.rangeEnd);
+        const progress = api?.getArticleProgress?.(item);
+        if (segment) return `
+            <div class="content-card mt-10" data-law-segment-box>
+                <small>${esc(item.topic)}</small>
+                <p><small>Trecho: ${segment.read}/${segment.total} registrados.
+                Associação completa: ${progress.read}/${progress.total}.</small></p>
+                <label style="display:flex;align-items:center;gap:10px">
+                    <input type="checkbox" data-daily-law-id="${esc(item.id)}"
+                        data-law-start="${row.rangeStart}" data-law-end="${row.rangeEnd}"
+                        ${segment.complete ? "checked" : ""} ${future ? "disabled" : ""}
+                        style="appearance:auto;-webkit-appearance:checkbox;width:22px;height:22px;flex:none;accent-color:#36b584">
+                    <span>${segment.complete ? "Trecho finalizado" : "Marcar trecho finalizado"}</span>
+                </label>
+                ${!segment.complete ? `<label>Li a partir do artigo ${row.rangeStart} até:</label>
+                    <input type="number" data-law-through min="${row.rangeStart}"
+                        max="${row.rangeEnd}" step="1"
+                        value="${segment.through >= row.rangeStart ? segment.through : ""}"
+                        placeholder="Último artigo lido" ${future ? "disabled" : ""}>
+                    <button type="button" class="secondary-button" data-law-save-segment="${esc(item.id)}"
+                        data-law-start="${row.rangeStart}" data-law-end="${row.rangeEnd}"
+                        ${future ? "disabled" : ""}>Salvar leitura parcial</button>` : ""}
+                ${segment.read > 0 && !segment.complete ? `<button type="button"
+                    class="secondary-button" data-law-clear-segment="${esc(item.id)}"
+                    data-law-start="${row.rangeStart}" data-law-end="${row.rangeEnd}"
+                    ${future ? "disabled" : ""}>Limpar leitura deste trecho</button>` : ""}
+            </div>`;
+        // Associação integral (planos antigos e referências indivisíveis).
+        return `<label style="display:flex;align-items:center;gap:10px;margin-top:12px">
+            <input type="checkbox" data-daily-law-id="${esc(item.id)}"
+                ${item.completed ? "checked" : ""} ${future || !api?.toggleCompleted ? "disabled" : ""}
+                style="appearance:auto;-webkit-appearance:checkbox;width:22px;height:22px;flex:none;accent-color:#36b584">
+            <span>${item.completed ? "Leitura finalizada" : "Marcar leitura finalizada"}
+                <small style="display:block">${esc(item.topic)}</small>
+                ${progress && !item.completed && progress.read ?
+                    `<small>Progresso integral: ${progress.read}/${progress.total}. Marque somente após ler tudo.</small>` : ""}
+            </span>
+        </label>`;
+    }
+
     function renderArticles(day, task, lawRows) {
         if (task.type !== "law") {
             if (!task.articles?.length) return "";
@@ -755,18 +812,26 @@ const DeltaDailyStudy = (() => {
         }
         const rows = lawRows ?? getLawReadings(day, task);
         if (!rows.length) return `<div class="content-card">
-            <strong>Lei seca</strong><p>Nenhum artigo vinculado aos assuntos programados.</p>
-            <small>Vincule a legislação na seção Lei seca, se houver norma aplicável.</small>
+            <strong>Lei seca</strong><p>${esc(task.lawPlanVersion === 1 ?
+                task.description : "Nenhum artigo vinculado aos assuntos programados.")}</p>
+            <small>${task.lawPlanVersion === 1 ?
+                "Redistribua as leituras nas Configurações se necessário." :
+                "Vincule a legislação na seção Lei seca, se houver norma aplicável."}</small>
             </div>`;
         const api = window.DeltaLegislation;
         const future = day.date > DS.today();
         return `<div class="content-card">
             <strong>${rows.every(row => row.supplemental)
                 ? "Legislação vinculada aos assuntos" : "Artigos programados"}</strong>
+            ${task.lawPlanVersion === 1 ? `<p><small>Velocidade utilizada: ${esc(task.lawReadingRate)} artigos/hora.
+                ${rows.some(row=>row.manual) ? "Este bloco exige leitura manual." :
+                    rows.reduce((sum,row)=>sum+Math.max(0,Number(row.rangeEnd)-Number(row.rangeStart)+1 || 0),0)+" números de artigos previstos."}
+                </small></p>
+                <small>Inclua as subdivisões e os artigos com letras dentro do trecho, quando existirem.</small>` : ""}
             <p><small>As leituras atualizam o catálogo de Lei Seca.
                 A conclusão da tarefa e o tempo de estudo continuam independentes.</small></p>
             ${rows.map(row => {
-                const links = api?.getReadingLinks?.(row.associations[0] || row);
+                const links = api?.getReadingLinks?.({...row.associations[0],...row});
                 return `<div class="content-card" style="margin-top:10px">
                     <strong>${esc(row.law || "Legislação")}</strong>
                     <p>${esc(row.articles)}</p>
@@ -780,16 +845,8 @@ const DeltaDailyStudy = (() => {
                             rel="noopener noreferrer">Lei completa</a>` : ""}
                     </div>${links.articleUrl ? `<small>O navegador tenta localizar ${esc(links.firstArticle)}. Se necessário, use Ctrl + F.</small>` : ""}` :
                     '<small>Fonte oficial não identificada no catálogo.</small>'}
-                    ${row.associations.map(item => `
-                        <label style="display:flex;align-items:center;gap:10px;margin-top:12px">
-                            <input type="checkbox" data-daily-law-id="${esc(item.id)}"
-                                ${item.completed ? "checked" : ""}
-                                ${future || !api?.toggleCompleted ? "disabled" : ""}
-                                style="appearance:auto;-webkit-appearance:checkbox;width:22px;height:22px;flex:none;accent-color:#36b584">
-                            <span>${item.completed ? "Leitura finalizada" : "Marcar leitura finalizada"}
-                                <small style="display:block">${esc(item.topic)}</small>
-                            </span>
-                        </label>`).join("")}
+                    ${row.manual ? "<p><small>Leitura manual: extensão não estimada. Conclua somente quando ler toda a referência.</small></p>" : ""}
+                    ${row.associations.map(item=>renderLawProgress(row,item,future)).join("")}
                     ${row.associations.length ? "" : "<small>Esta leitura não possui associação individual identificada no catálogo.</small>"}
                 </div>`;
             }).join("")}
@@ -817,25 +874,69 @@ const DeltaDailyStudy = (() => {
         });
     }
 
-    function handleLawCheckbox(container, checkbox) {
+    function lawActionContext(control,id) {
         const day = getDay();
-        const card = checkbox.closest("[data-study-task]");
+        const card = control.closest("[data-study-task]");
         const task = card && getTask(card.dataset.studyTask);
-        const id = checkbox.dataset.dailyLawId;
+        if (!day || !task || task.type !== "law" || day.date > DS.today()) return null;
         const api = window.DeltaLegislation;
-        if (!day || !task || task.type !== "law" || day.date > DS.today() ||
-            typeof api?.toggleCompleted !== "function" ||
-            !getLawReadings(day, task).some(row =>
-                row.associations.some(item => String(item.id) === id))) {
-            checkbox.checked = !checkbox.checked;
-            return;
-        }
+        if (!api) return null;
+        const start = control.dataset.lawStart == null ? null : Number(control.dataset.lawStart);
+        const end = control.dataset.lawEnd == null ? null : Number(control.dataset.lawEnd);
+        const row = getLawReadings(day,task).find(row =>
+            row.associations.some(item=>String(item.id) === String(id)) &&
+            (start === null ? !api.getSegmentProgress?.(
+                row.associations.find(item=>String(item.id) === String(id)),row.rangeStart,row.rangeEnd) :
+                row.rangeStart === start && row.rangeEnd === end));
+        if (!row) return null;
+        return {day,task,api,start,end,id};
+    }
+
+    function persistLawAction(container,context,action) {
         const drafts = captureDailyDrafts(container);
-        if (!api.toggleCompleted(id, checkbox.checked)) {
-            checkbox.checked = !checkbox.checked;
-            DS.notify("Não foi possível salvar a leitura.", "error");
+        const previous = context.task.lawStudyRecorded;
+        context.task.lawStudyRecorded = true;
+        const saved = action();
+        if (!saved) {
+            if (previous === undefined) delete context.task.lawStudyRecorded;
+            else context.task.lawStudyRecorded = previous;
+            DS.notify("Não foi possível salvar a leitura.","error");
+        } else if (context.task.lawPlanVersion === 1 &&
+            typeof DP.redistributeLawFuture === "function") {
+            // Tarefas futuras ainda abertas passam a considerar a leitura real,
+            // e não o término pressuposto do bloco de hoje.
+            if (!DP.redistributeLawFuture({silent:true})) {
+                DS.notify("Leitura salva; redistribua os próximos blocos nas Configurações.","error");
+            }
         }
-        if (getDay()?.date === day.date) restoreDailyDrafts(container, drafts);
+        if (getDay()?.date === context.day.date) restoreDailyDrafts(container,drafts);
+        return saved;
+    }
+
+    function handleLawCheckbox(container, checkbox) {
+        const context = lawActionContext(checkbox,checkbox.dataset.dailyLawId);
+        if (!context) {checkbox.checked = !checkbox.checked;return;}
+        const {api,id,start,end} = context;
+        const checked = checkbox.checked;
+        if (!persistLawAction(container,context,()=>start === null
+            ? api.toggleCompleted(id,checked)
+            : api.setSegmentProgress(id,start,end,end,!checked))) checkbox.checked = !checked;
+    }
+
+    function handleLawSegment(container,button,clear) {
+        const id = clear ? button.dataset.lawClearSegment : button.dataset.lawSaveSegment;
+        const context = lawActionContext(button,id);
+        if (!context || context.start === null) return;
+        const {api,start,end} = context;
+        let through = end;
+        if (!clear) {
+            const raw = button.closest("[data-law-segment-box]")?.querySelector("[data-law-through]")?.value;
+            through = Number(raw);
+            if (!raw || !Number.isInteger(through) || through < start || through > end) {
+                DS.notify("Informe um artigo dentro do trecho programado.","error");return;
+            }
+        } else if (!confirm("Reabrir apenas o trecho programado desta associação?")) return;
+        persistLawAction(container,context,()=>api.setSegmentProgress(id,start,end,through,clear));
     }
 
     /* =================================================
@@ -1613,6 +1714,15 @@ const DeltaDailyStudy = (() => {
        EVENTOS — CHECKBOX
     ================================================= */
 
+    function alignLawOnNewDay() {
+        const s = state();
+        if (s.settings?.lawLastRedistributedDate &&
+            s.settings.lawLastRedistributedDate < DS.today() &&
+            typeof DP.redistributeLawFuture === "function") {
+            DP.redistributeLawFuture({silent:true});
+        }
+    }
+
     function initEvents() {
 
         const container = $("daily-tasks");
@@ -1668,6 +1778,12 @@ const DeltaDailyStudy = (() => {
 
             event => {
 
+                const segmentButton = event.target.closest("[data-law-save-segment],[data-law-clear-segment]");
+                if (segmentButton) {
+                    event.preventDefault();
+                    handleLawSegment(container,segmentButton,segmentButton.dataset.lawClearSegment != null);
+                    return;
+                }
                 const button = event.target.closest(
                     "[data-study-action]"
                 );
@@ -1815,6 +1931,7 @@ const DeltaDailyStudy = (() => {
 
                 if (event.detail.page === "daily") {
 
+                    alignLawOnNewDay();
                     render();
 
                 }
@@ -1873,14 +1990,14 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.4 carregado."
+            "DELTA STUDY — study.js 1.5 carregado."
 
         );
     }
 
     return {
 
-        version: "1.4.0",
+        version: "1.5.0",
 
         init,
 
@@ -1924,5 +2041,5 @@ if (document.readyState === "complete") {
 }
 
 /* =====================================================
-   FIM DO STUDY.JS — VERSÃO 1.4
+   FIM DO STUDY.JS — VERSÃO 1.5
 ===================================================== */
