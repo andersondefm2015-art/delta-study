@@ -1,7 +1,7 @@
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
-   Missão 17.9.7 — carga horária configurável
+   Missão 17.9.7.1 — carga horária na metodologia de estudo
    planner.js
 ===================================================== */
 
@@ -338,14 +338,6 @@ const DeltaPlanner = (() => {
 
     // Os valores ausentes mantêm o comportamento da versão anterior.
     // null = automático; zero = atividade desativada.
-    const ACTIVITY_FIELDS = [
-        ["theory", "Doutrina — PDF", true],
-        ["law", "Lei seca", true],
-        ["jurisprudence", "Jurisprudência — Delta Juris", false],
-        ["questions", "Questões", false],
-        ["simulation", "Simulado", true]
-    ];
-
     function minuteValue(value, fallback, automatic = false, min = 0) {
         if (value == null || value === "") {
             return automatic ? null : fallback;
@@ -1508,105 +1500,6 @@ const DeltaPlanner = (() => {
        DISPONIBILIDADE POR DATA ESPECÍFICA
     ================================================= */
 
-    function renderActivityTimes() {
-        const form = $("settings-form");
-        if (!form) return;
-
-        if (!$("ds-activity-times-panel")) {
-            const panel = document.createElement("article");
-            panel.id = "ds-activity-times-panel";
-            panel.className = "content-card";
-            panel.innerHTML = `
-                <h3>Carga horária por atividade</h3>
-                <p>Defina a duração desejada de cada bloco, em minutos (60 = 1 hora). Digite 0 para desativar um bloco de estudo. Campos automáticos usam o tempo restante; o simulado automático usa o dia disponível.</p>
-                <form id="ds-activity-times-form">
-                    ${ACTIVITY_FIELDS.map(([key, title, automatic]) => `
-                        <label for="ds-minutes-${key}">${title} (minutos)</label>
-                        <input id="ds-minutes-${key}" type="number"
-                            min="${key === "simulation" ? 1 : 0}" max="1440" step="1"
-                            ${automatic ? 'placeholder="Automático"' : "required"}>
-                    `).join("")}
-                    <p>Se as metas ultrapassarem a disponibilidade do dia, o planejador reduzirá os blocos fixos proporcionalmente. Disciplinas sem legislação não recebem lei seca.</p>
-                    <div class="card-actions">
-                        <button type="submit" class="primary-button">Salvar carga horária</button>
-                        <button type="button" id="ds-activity-times-reset" class="secondary-button">Restaurar tempos padrão</button>
-                    </div>
-                </form>
-                <p id="ds-activity-times-status" role="status"></p>
-                <small>Salve e gere novamente o planejamento para aplicar os tempos aos dias sem registros de estudo. O histórico permanece intacto.</small>`;
-            form.insertAdjacentElement("afterend", panel);
-            lastActivityTimesSignature = null;
-
-            $("ds-activity-times-form").addEventListener("submit", event => {
-                event.preventDefault();
-                const next = {};
-                for (const [key, title, automatic] of ACTIVITY_FIELDS) {
-                    const raw = $("ds-minutes-" + key).value.trim();
-                    if (automatic && raw === "") {
-                        next[key] = null;
-                        continue;
-                    }
-                    const value = Number(raw);
-                    const min = key === "simulation" ? 1 : 0;
-                    if (!raw || !Number.isInteger(value) || value < min || value > 1440) {
-                        DS.notify("Tempo inválido: " + title + ".", "error");
-                        return;
-                    }
-                    next[key] = value;
-                }
-
-                // Não permita desligar absolutamente todos os blocos de estudo.
-                if (["theory", "law", "jurisprudence", "questions"].every(key => next[key] === 0)) {
-                    DS.notify("Mantenha pelo menos uma atividade de estudo ativa.", "error");
-                    return;
-                }
-                saveActivityTimes(next);
-            });
-            $("ds-activity-times-reset").addEventListener("click", () => {
-                if (!confirm("Restaurar os tempos padrão das atividades? O planejamento atual não será modificado.")) return;
-                saveActivityTimes({
-                    theory: null, law: null, jurisprudence: 60,
-                    questions: 60, simulation: null
-                });
-            });
-        }
-
-        updateActivityTimesInputs();
-    }
-
-    let lastActivityTimesSignature = null;
-
-    function updateActivityTimesInputs(force = false) {
-        const values = getActivityTimes();
-        const signature = JSON.stringify(values);
-        if (!force && signature === lastActivityTimesSignature) return;
-        lastActivityTimesSignature = signature;
-        for (const [key] of ACTIVITY_FIELDS) {
-            const field = $("ds-minutes-" + key);
-            if (field) field.value = values[key] ?? "";
-        }
-    }
-
-    function saveActivityTimes(next) {
-        const current = state().settings;
-        state().settings = {
-            ...current,
-            activityTimes: { ...next },
-            jurisprudenceMinutes: next.jurisprudence,
-            questionsMinutes: next.questions
-        };
-        // Salvar apenas as preferências, sem chamar rotinas que alteram o plano.
-        if (!DS.saveState()) {
-            state().settings = current;
-            return false;
-        }
-        DS.notify("Carga horária salva. Gere o planejamento para aplicar.");
-        updateActivityTimesInputs(true);
-        $("ds-activity-times-status").textContent =
-            "Configuração salva. Nenhuma tarefa existente foi modificada por esta operação.";
-        return true;
-    }
-
     function renderOverrides() {
 
         const form = $("settings-form");
@@ -1949,7 +1842,6 @@ const DeltaPlanner = (() => {
         renderDailyPreview();
 
         renderOverrides();
-        renderActivityTimes();
 
         renderSubjectTargets();
 
@@ -2062,7 +1954,7 @@ const DeltaPlanner = (() => {
 
     return {
 
-        version: "1.1.0",
+        version: "1.1.1",
         getActivityTimes,
 
         init,
