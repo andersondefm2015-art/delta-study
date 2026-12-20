@@ -2,7 +2,7 @@
    DELTA STUDY 1.0
    Inteligência aplicada à aprovação
    Núcleo principal da plataforma
-   Missão 17.9.7.1 — carga horária na metodologia de estudo
+   Missão 17.9.7.2 — carga horária na metodologia de estudo
 ===================================================== */
 
 "use strict";
@@ -712,7 +712,7 @@ const DeltaStudy = (() => {
         if (!form) return;
 
         // Os campos estáticos do index.html vinham marcados como readonly.
-        // Liberar apenas os minutos, sem alterar a regra de uma disciplina por dia.
+        // Liberar os minutos e manter a quantidade de disciplinas configurável.
         const nextAnchor = $("simulation-interval");
         const insertionPoint = form.querySelector('label[for="simulation-interval"]') ||
             (nextAnchor?.parentNode === form ? nextAnchor : form.querySelector('button[type="submit"]'));
@@ -816,6 +816,21 @@ const DeltaStudy = (() => {
 
         renderActivitySettings();
 
+        const subjectsInput = $("subjects-per-day");
+        if (subjectsInput) {
+            subjectsInput.readOnly = false;
+            subjectsInput.disabled = false;
+            subjectsInput.removeAttribute("readonly");
+            subjectsInput.removeAttribute("disabled");
+            subjectsInput.type = "number";
+            subjectsInput.min = "1";
+            subjectsInput.max = "100";
+            subjectsInput.step = "1";
+            subjectsInput.required = true;
+            const saved = Number(settings.subjectsPerDay);
+            subjectsInput.value = Number.isInteger(saved) && saved >= 1 && saved <= 100 ? saved : 1;
+        }
+
         $("simulation-interval").value =
             settings.simulationInterval;
 
@@ -906,6 +921,13 @@ const DeltaStudy = (() => {
                 const activityTimes = collectActivitySettings();
                 if (!activityTimes) return;
 
+                const rawSubjects = $("subjects-per-day")?.value.trim() || "";
+                const subjectsPerDay = Number(rawSubjects);
+                if (!rawSubjects || !Number.isInteger(subjectsPerDay) || subjectsPerDay < 1 || subjectsPerDay > 100) {
+                    notify("Informe uma quantidade inteira de disciplinas por dia entre 1 e 100.", "error");
+                    return;
+                }
+
                 const previousSettings = state.settings;
                 state.settings = {
 
@@ -919,7 +941,7 @@ const DeltaStudy = (() => {
 
                     availability,
 
-                    subjectsPerDay: 1,
+                    subjectsPerDay,
 
                     simulationInterval: Math.max(
                         1,
@@ -949,7 +971,7 @@ const DeltaStudy = (() => {
 
                 };
 
-                if (!commit("Configurações salvas. Gere novamente o planejamento para aplicar os novos tempos.")) {
+                if (!commit("Configurações salvas. Gere novamente o planejamento para aplicar a metodologia.")) {
                     state.settings = previousSettings;
                     return;
                 }
