@@ -1,7 +1,7 @@
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
-   Missão 17.9.7.2 — disciplinas por dia configuráveis
+   Missão 17.9.9.2 — vínculos de lei seca por conteúdo
    planner.js
 ===================================================== */
 
@@ -536,63 +536,64 @@ const DeltaPlanner = (() => {
     ================================================= */
 
     function selectLegislation(subjectId, contents) {
-
-        const linked = contents.flatMap(content => {
-
-            const articles = Array.isArray(
-                content.articles
-            )
-                ? content.articles
-                : [content.articles];
-
-            return articles
-                .filter(Boolean)
-                .map(article => ({
-
-                    law: content.lawName || "",
-
-                    articles: String(article),
-
-                    title: content.title
-
-                }));
-
+        const rows = Array.isArray(contents) ? contents : [];
+        const ids = new Set(rows.map(content =>
+            String(content.contentId ?? content.id ?? "")).filter(Boolean));
+        const linked = rows.flatMap(content => {
+            const articles = Array.isArray(content.articles)
+                ? content.articles : [content.articles];
+            return articles.filter(Boolean).map(article => ({
+                law: content.lawName || "",
+                articles: String(article),
+                title: content.title,
+                contentIds: [content.contentId ?? content.id].filter(Boolean),
+                associationIds: []
+            }));
         });
 
-        const topics = contents.map(
-            content => content.title
-        );
-
-        const registered = state().legislation
-            .filter(item =>
-                item.subjectId === subjectId &&
-                topics.includes(item.topic)
-            )
-            .map(item => ({
-
-                law: item.law || "",
-
-                articles: Array.isArray(item.articles)
-                    ? item.articles.join(", ")
-                    : String(item.articles || ""),
-
-                title: item.topic || ""
-
-            }));
+        const s = state();
+        const api = window.DeltaLegislation;
+        const registered = typeof api?.getAssociationsForContents === "function"
+            ? api.getAssociationsForContents(subjectId, rows, s)
+            : (s.legislation || []).filter(item =>
+                String(item.subjectId) === String(subjectId) &&
+                ids.has(String(item.contentId ?? ""))
+            );
 
         const unique = new Map();
+        const readings = [...linked, ...registered.map(item => ({
+            law: item.law || "",
+            lawKey: item.lawKey || "",
+            url: item.url || "",
+            articles: Array.isArray(item.articles)
+                ? item.articles.join(", ") : String(item.articles || ""),
+            title: item.topic || "",
+            contentIds: [item.resolvedContentId ?? item.contentId].filter(Boolean),
+            associationIds: [item.id].filter(Boolean)
+        }))];
 
-        [...linked, ...registered].forEach(item => {
-
-            const key =
-                item.law + "|" + item.articles;
-
-            unique.set(key, item);
-
+        readings.forEach(item => {
+            if (!item.articles.trim()) return;
+            const key = JSON.stringify([item.law.trim(), item.articles.trim()]);
+            const previous = unique.get(key);
+            if (!previous) {
+                unique.set(key, item);
+                return;
+            }
+            unique.set(key, {
+                ...previous,
+                lawKey: previous.lawKey || item.lawKey || "",
+                url: previous.url || item.url || "",
+                contentIds: [...new Set([
+                    ...previous.contentIds, ...item.contentIds
+                ])],
+                associationIds: [...new Set([
+                    ...previous.associationIds, ...item.associationIds
+                ])]
+            });
         });
 
         return [...unique.values()];
-
     }
 
     /* =================================================
@@ -2015,7 +2016,7 @@ const DeltaPlanner = (() => {
 
     return {
 
-        version: "1.2.0",
+        version: "1.3.0",
         daySubjectIds,
         daySubjectLabel,
         taskSubjectId,
