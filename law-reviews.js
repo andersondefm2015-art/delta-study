@@ -1,8 +1,8 @@
-/* DELTA STUDY — MISSÃO 17.9.11.1 — Revisões de Lei Seca v1.1.1.
+/* DELTA STUDY — MISSÃO 17.9.12 — Revisões de Lei Seca v1.2.0.
    Agenda somente leituras efetivamente registradas. Não modifica outras tarefas. */
 (() => {
     "use strict";
-    const VERSION="1.1.1", KEY="lawReviewSchedule";
+    const VERSION="1.2.0", KEY="lawReviewSchedule";
     const DEFAULTS=Object.freeze([7,15,30,60,90,120,180]);
     const WORKLOAD_DEFAULTS=Object.freeze({rate:30,share:50});
     const RATINGS={hard:"Difícil",normal:"Regular",easy:"Fácil"};
@@ -27,6 +27,19 @@
     const relates=(e,item)=>same(e.associationId,item.id)&&e.signature===sig(item);
     const tracked=(entries,item)=>entries.filter(e=>live(e)&&relates(e,item)&&!e.manual).flatMap(e=>arr(e.ranges));
     const trackedManual=(entries,item)=>entries.some(e=>live(e)&&relates(e,item)&&e.manual);
+    // O progresso pertence à etapa e ao vencimento, não à leitura do catálogo.
+    // Um ciclo repetido por dificuldade tem a mesma etapa, mas novo vencimento.
+    const currentProgress=e=>e?.reviewProgress&&e.reviewProgress.step===e.step&&e.reviewProgress.dueDate===e.nextDate?e.reviewProgress:null;
+    const union=ranges=>L().mergeRanges(ranges,{start:1,end:1000000});
+    const intersect=(a,b)=>union(arr(a).flatMap(r=>L().mergeRanges(b,r)));
+    const rangesOf=e=>union(e?.ranges);
+    function progressFor(e){
+        const p=currentProgress(e);
+        if(e.manual)return {manual:true,started:Boolean(p),note:String(p?.note||""),
+            remainingMinutes:Number.isInteger(p?.remainingMinutes)&&p.remainingMinutes>=0&&p.remainingMinutes<=1440?p.remainingMinutes:null};
+        const totalRanges=rangesOf(e),reviewedRanges=intersect(totalRanges,p?.ranges),remainingRanges=difference(totalRanges,reviewedRanges);
+        return {manual:false,started:Boolean(p),total:count(totalRanges),reviewed:count(reviewedRanges),remaining:count(remainingRanges),reviewedRanges,remainingRanges};
+    }
     function create(item,ranges,date,source){
         const intervals=getIntervals(),copy=arr(ranges).map(r=>({...r}));
         return {id:DS().uid(),associationId:item.id,subjectId:item.subjectId,signature:sig(item),
@@ -50,7 +63,9 @@
             const removed=difference(e.ranges,after?.ranges);
             if(!removed.length)return e;
             changed=true;const retained=difference(e.ranges,removed);
+            const p=currentProgress(e);
             return {...e,ranges:retained,...(retained.length?{}:{status:"archived",previousStatus:e.status,archivedDate:date}),
+                ...(p&&retained.length?{reviewProgress:{...p,ranges:intersect(retained,p.ranges)}}:{}),
                 adjustments:[...arr(e.adjustments),{date,reason:"Leitura reaberta",removed}]};
         });
         if(after){
@@ -104,14 +119,54 @@
             return [{entry:e,item}];
         });
     }
+    const activeEntry=id=>validEntries().find(x=>same(x.entry.id,id)&&x.entry.status==="active")?.entry;
+    const isDue=e=>Boolean(e&&e.nextDate<=today());
+    function getReviewProgress(id){
+        const e=activeEntry(id);return e?{...progressFor(e),step:e.step,dueDate:e.nextDate,available:isDue(e)}:null;
+    }
+    function saveProgress(e,fields,event){
+        const previous=currentProgress(e);
+        const next={...e,reviewProgress:{step:e.step,dueDate:e.nextDate,...previous,...fields,
+            events:[...arr(previous?.events),{date:today(),...event}]}};
+        return commit(KEY,schedule().map(x=>same(x?.id,e.id)?next:x),"Progresso da revisão salvo.");
+    }
+    function changeReviewRange(id,start,end,remove=false){
+        const e=activeEntry(id);
+        if(!isDue(e)||e.manual||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<1||end<start||end>1000000)return false;
+        const selected=[{start,end}],scope=rangesOf(e);
+        if(difference(selected,scope).length)return false; // não atravessa lacunas/trechos de outro ciclo
+        const old=progressFor(e).reviewedRanges;
+        const delta=remove?intersect(old,selected):difference(selected,old);
+        if(!delta.length){notify(remove?"Nenhum artigo registrado nesse trecho.":"Trecho já registrado nesta revisão.");return true}
+        const ranges=remove?difference(old,selected):union([...old,...selected]);
+        return saveProgress(e,{ranges},{action:remove?"remove":"register",ranges:delta});
+    }
+    function markReviewAll(id){
+        const e=activeEntry(id);if(!isDue(e)||e.manual)return false;
+        const p=progressFor(e);if(!p.remaining){notify("Todos os artigos já estão registrados.");return true}
+        return saveProgress(e,{ranges:rangesOf(e)},{action:"register",ranges:p.remainingRanges});
+    }
+    function saveManualProgress(id,note,minutes){
+        const e=activeEntry(id);if(!isDue(e)||!e.manual||typeof note!=="string"||note.length>2000||
+            (minutes!==null&&(!Number.isInteger(minutes)||minutes<0||minutes>1440)))return false;
+        note=note.trim();const p=progressFor(e);
+        if(p.note===note&&p.remainingMinutes===minutes){notify("Nenhuma alteração no progresso manual.");return true}
+        return saveProgress(e,{note,remainingMinutes:minutes},{action:"manual",note,remainingMinutes:minutes});
+    }
     function recordReview(id,rating){
         if(!Object.hasOwn(RATINGS,rating))return false;
         const e=validEntries().find(x=>same(x.entry.id,id))?.entry,date=today();
         if(!e||e.status!=="active"||e.nextDate>date)return false;
+        const progress=progressFor(e),saved=currentProgress(e);
+        // Uma conclusão direta sem registros parciais continua sendo uma
+        // confirmação de leitura integral. Depois de iniciar, exija todos os números.
+        if(!e.manual&&progress.started&&progress.remaining>0)return false;
         const step=rating==="hard"?e.step:e.step+1,finished=step>=e.intervals.length;
         const nextDate=finished?null:addDays(date,rating==="hard"?e.intervals[0]:e.intervals[step]);
         const next={...e,step,status:finished?"completed":"active",lastDate:date,nextDate,difficulty:rating,
-            history:[...arr(e.history),{date,rating,step:e.step,scheduledDate:e.nextDate,nextDate}]};
+            history:[...arr(e.history),{date,rating,step:e.step,scheduledDate:e.nextDate,nextDate,
+                ...(e.manual?{...(saved?{progress:saved}:{})}:{reviewedRanges:rangesOf(e),...(saved?{progress:saved}:{})})}]};
+        delete next.reviewProgress;
         return commit(KEY,schedule().map(x=>same(x.id,id)?next:x),finished?"Ciclo de revisão de Lei Seca concluído.":
             rating==="hard"?"Revisão registrada. A etapa será repetida no menor intervalo.":"Revisão registrada. Próxima revisão agendada.");
     }
@@ -130,7 +185,9 @@
         const late=due.filter(({entry:e})=>e.nextDate<date).length;
         return {active:active.length,due:due.length,late,today:due.length-late,upcoming:active.length-due.length,
             completed:scope.length-active.length,hardDue:due.filter(({entry:e})=>e.difficulty==="hard").length,
-            numericDue:due.reduce((sum,{entry:e})=>sum+count(e.ranges),0),manualDue:due.filter(({entry:e})=>e.manual).length};
+            numericDue:due.reduce((sum,{entry:e})=>sum+(e.manual?0:progressFor(e).remaining),0),manualDue:due.filter(({entry:e})=>e.manual).length,
+            partialDue:due.filter(({entry:e})=>progressFor(e).started).length,
+            readyDue:due.filter(({entry:e})=>!e.manual&&progressFor(e).remaining===0).length};
     }
 
     /* Carga de revisões: estimativas consultivas, sem gerar tarefas nem mudar datas. */
@@ -149,10 +206,11 @@
     // Estimativa opcional, por ciclo. Nulo significa usar a velocidade geral
     // para intervalos numéricos; referências manuais ficam sem estimativa.
     function estimateMinutes(entry,settings=getWorkloadSettings()){
-        if(inBounds(entry?.reviewEstimateMinutes,1,1440))return entry.reviewEstimateMinutes;
-        if(!entry||entry.manual)return null;
-        const articles=count(entry.ranges);
-        return articles>0?Math.ceil(articles*60/settings.rate):null;
+        if(!entry)return null;
+        const p=progressFor(entry),override=inBounds(entry.reviewEstimateMinutes,1,1440)?entry.reviewEstimateMinutes:null;
+        if(entry.manual)return p.remainingMinutes??override;
+        if(!p.total)return null;
+        return Math.ceil(override===null?p.remaining*60/settings.rate:override*p.remaining/p.total);
     }
     function setReviewEstimate(id,minutes){
         if(minutes!==null&&!inBounds(minutes,1,1440))return false;
@@ -185,9 +243,9 @@
         return rows.reduce((tot,{entry:e})=>{
             const min=estimateMinutes(e,settings);
             tot.cycles++;if(min===null)tot.unknown++;else tot.minutes+=min;
-            if(!e.manual)tot.articles+=count(e.ranges);
+            if(!e.manual){const p=progressFor(e);tot.articles+=p.remaining;if(p.remaining===0)tot.ready++}
             return tot;
-        },{cycles:0,minutes:0,unknown:0,articles:0});
+        },{cycles:0,minutes:0,unknown:0,articles:0,ready:0});
     }
     function getWorkload(date=today()){
         if(!validDate(date)||date<today())return null;
@@ -205,8 +263,9 @@
                 suggested=Math.min(minutes,Math.max(0,row.budget-row.allocated));
                 row.allocated+=suggested;
             }
-            row.items.push({id:e.id,law:item.law||e.law,articles:e.manual?String(e.sourceArticles||""):e.ranges.map(r=>L().formatArticleRange(r.start,r.end)).join("; "),
-                date:e.nextDate,difficulty:e.difficulty,minutes,suggested});
+            const p=progressFor(e);
+            row.items.push({id:e.id,law:item.law||e.law,articles:e.manual?String(e.sourceArticles||""):p.remainingRanges.map(r=>L().formatArticleRange(r.start,r.end)).join("; ")||"Todos os artigos registrados",
+                date:e.nextDate,difficulty:e.difficulty,minutes,suggested,progress:p.manual?null:{reviewed:p.reviewed,total:p.total}});
         }
         const subjects=[...rows.values()].map(row=>({...row,shortfall:Math.max(0,row.required-row.allocated)}));
         const sum=k=>subjects.reduce((n,row)=>n+row[k],0);
@@ -226,7 +285,7 @@
 
     /* Interface isolada em quatro páginas, sem substituir os módulos existentes. */
     let initialized=false,filter="due",filterSubject="",search="";
-    const open=new Set();
+    const open=new Set(),openProgress=new Set();
     const roots={settings:"lr-settings-root",reviews:"lr-review-root",daily:"lr-daily-root",mentor:"lr-mentor-root"};
     function mount(page){
         const host=$(page);if(!host)return null;
@@ -249,23 +308,23 @@
             .lr-controls select,.lr-controls input{width:100%;box-sizing:border-box}
             /* Isola os formulários do módulo das regras de grid e altura dos
                formulários globais. Os filtros de pesquisa continuam em linha. */
-            .lr-panel form#lr-workload-form,.lr-panel form[data-lr-estimate],.lr-panel form[data-lr-form]{
+            .lr-panel form#lr-workload-form,.lr-panel form[data-lr-estimate],.lr-panel form[data-lr-form],.lr-panel form[data-lr-progress],.lr-panel form[data-lr-manual]{
                 display:grid!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:none!important;
                 grid-auto-rows:auto!important;align-content:start!important;align-items:start!important;justify-items:stretch!important;
                 gap:12px!important;width:100%!important;max-width:none!important;height:auto!important;min-height:0!important;
                 padding:0!important;margin:12px 0!important;box-sizing:border-box!important
             }
-            .lr-panel form#lr-workload-form>label,.lr-panel form[data-lr-estimate]>label,.lr-panel form[data-lr-form]>label{
+            .lr-panel form#lr-workload-form>label,.lr-panel form[data-lr-estimate]>label,.lr-panel form[data-lr-form]>label,.lr-panel form[data-lr-progress]>label,.lr-panel form[data-lr-manual]>label{
                 display:flex!important;flex-direction:column!important;justify-content:flex-start!important;align-items:stretch!important;
                 flex:none!important;gap:6px!important;grid-column:1!important;grid-row:auto!important;
                 width:100%!important;max-width:none!important;height:auto!important;min-height:0!important;min-width:0!important;
                 margin:0!important;padding:0!important;box-sizing:border-box!important;text-align:left!important
             }
-            .lr-panel form#lr-workload-form>label>input,.lr-panel form[data-lr-estimate]>label>input,.lr-panel form[data-lr-form]>label>select{
+            .lr-panel form#lr-workload-form>label>input,.lr-panel form[data-lr-estimate]>label>input,.lr-panel form[data-lr-form]>label>select,.lr-panel form[data-lr-progress]>label>input,.lr-panel form[data-lr-manual]>label>input,.lr-panel form[data-lr-manual]>label>textarea{
                 display:block!important;width:100%!important;max-width:none!important;min-width:0!important;
                 margin:0!important;box-sizing:border-box!important
             }
-            .lr-panel form#lr-workload-form>button,.lr-panel form[data-lr-estimate]>button,.lr-panel form[data-lr-form]>button{
+            .lr-panel form#lr-workload-form>button,.lr-panel form[data-lr-estimate]>button,.lr-panel form[data-lr-form]>button,.lr-panel form[data-lr-progress]>button,.lr-panel form[data-lr-manual]>button{
                 grid-column:1!important;grid-row:auto!important;justify-self:start!important;align-self:start!important;
                 width:auto!important;max-width:100%!important;margin:0!important;white-space:normal!important
             }
@@ -275,6 +334,11 @@
             .lr-workload h3,.lr-workload h4{color:#d8b66a;margin:0 0 12px}
             .lr-time-estimate{margin:12px 0;padding-top:10px;border-top:1px solid #293747}
             .lr-time-estimate summary{cursor:pointer}
+            .lr-progress-box{margin:12px 0;background:#15212e;border:1px solid #293747;padding:12px;border-radius:8px}
+            .lr-progress-track{margin:10px 0;width:100%;height:8px;background:#263443;border-radius:6px;overflow:hidden}
+            .lr-progress-fill{height:100%;background:#36b584;border-radius:6px}
+            .lr-panel form[data-lr-manual] textarea{resize:vertical;min-height:80px}
+            .lr-panel button:disabled{opacity:.55;cursor:not-allowed}
             .lr-red{color:#ef7878}.lr-green{color:#36b584}.lr-gold{color:#d8b66a}`;
         document.head.appendChild(x);
     }
@@ -288,14 +352,14 @@
             <p class="lr-muted">${fmt(w.date)} · ${w.rate} artigos/hora · até ${w.share}% do tempo restante de Lei Seca de cada disciplina.</p>
             <div class="lr-grid">${metric("Tempo estimado pendente",duration(w.minutes))}${metric("Limite de tempo no dia",duration(w.budget))}
                 ${metric("Tempo sugerido",duration(w.suggested))}${metric("Tempo sem encaixe",duration(w.shortfall))}</div>
-            <p class="lr-muted">${w.cycles} ciclo(s) vencido(s) ou para a data · ${w.unknown} sem estimativa, fora dos totais de tempo.
+            <p class="lr-muted">${w.cycles} ciclo(s) vencido(s) ou para a data · ${w.unknown} sem estimativa, fora dos totais de tempo${w.ready?` · ${w.ready} aguardando conclusão manual`:""}.
                 ${w.remaining?`Restante estimado dos blocos: ${duration(w.remaining)}; sem sugestão de revisão: ${duration(w.remaining-w.suggested)}.`:"Não há tempo restante identificado nos blocos de Lei Seca."}</p>
             ${subjects.length?`<details class="lr-item"><summary><strong>Distribuição sugerida por disciplina</strong></summary>
                 ${subjects.map(r=>`<details class="lr-item"><summary><strong>${esc(name(r.subjectId))}</strong> · ${duration(r.allocated)} sugerido(s) de ${duration(r.required)} estimados${r.unknown?` · ${r.unknown} sem estimativa`:""}</summary>
                     <p class="lr-muted">Blocos restantes: ${duration(r.remaining)} · limite: ${duration(r.budget)} · sem encaixe: ${duration(r.shortfall)}.</p>
                     ${r.items.map(i=>`<div class="lr-row"><div><strong>${esc(i.law)}</strong> — ${esc(i.articles)}<p class="lr-muted">Vencimento: ${fmt(i.date)}${i.difficulty?" · "+esc(RATINGS[i.difficulty]||""):""}</p></div>
-                        <span>${i.minutes===null?"Defina a estimativa de tempo":i.suggested===0?`${duration(i.minutes)} · sem encaixe`:i.suggested===i.minutes?`${duration(i.suggested)} · revisão completa`:`${duration(i.suggested)} de ${duration(i.minutes)} · sugestão parcial`}</span></div>`).join("")}</details>`).join("")}</details>`:"<p class=\"lr-muted\">Nenhuma revisão prevista até esta data.</p>"}
-            <p class="lr-muted">Prioridade: vencidas, difíceis e demais vencimentos por data, respeitando o tempo de cada disciplina. Sugestão parcial não registra progresso nem conclui o ciclo; conclua apenas após revisar todo o trecho. Nenhum horário ou tarefa foi alterado.</p></section>`;
+                        <span>${i.minutes===null?"Defina a estimativa de tempo":i.minutes===0?"0min · conferir e concluir manualmente":i.suggested===0?`${duration(i.minutes)} · sem encaixe`:i.suggested===i.minutes?`${duration(i.suggested)} · revisão completa`:`${duration(i.suggested)} de ${duration(i.minutes)} · sugestão parcial`}</span></div>`).join("")}</details>`).join("")}</details>`:"<p class=\"lr-muted\">Nenhuma revisão prevista até esta data.</p>"}
+            <p class="lr-muted">Prioridade: vencidas, difíceis e demais vencimentos por data, respeitando o tempo de cada disciplina. Sugestão parcial não registra progresso: registre os artigos realmente revisados na aba Revisões. Conclua apenas após revisar todo o trecho. Nenhum horário ou tarefa foi alterado.</p></section>`;
     }
     function forecastMarkup(w){
         const upcoming=getUpcomingWorkload();
@@ -307,9 +371,41 @@
                 ${upcoming.days.map(r=>`<div class="lr-row"><strong>${fmt(r.date)}</strong><span>${r.cycles} revisão(ões) · ${duration(r.minutes)}${r.unknown?` · ${r.unknown} sem estimativa`:""}</span></div>`).join("")}</details>
             <p class="lr-muted">Somente o próximo vencimento de cada ciclo já existente. Não prevê novas leituras, novas etapas nem o acúmulo que poderá ser quitado até lá. Contagem numérica por associação, não de artigos únicos.</p></section>`;
     }
+    const rangesText=rs=>arr(rs).map(r=>L().formatArticleRange(r.start,r.end)).join("; ")||"Nenhum";
+    function progressHistoryMarkup(p){
+        const events=arr(p?.events);if(!events.length)return "";
+        return `<details><summary>Histórico do progresso (${events.length})</summary>${events.map(ev=>`<p class="lr-muted">${fmt(ev.date)} — ${ev.action==="manual"?
+            `Anotação: ${esc(ev.note||"(em branco)")}${ev.remainingMinutes!=null?" · "+duration(ev.remainingMinutes)+" restantes":""}`:
+            `${ev.action==="remove"?"Registro removido":"Trecho registrado"}: ${esc(rangesText(ev.ranges))}`}</p>`).join("")}</details>`;
+    }
+    function progressMarkup(e,item,due){
+        const p=progressFor(e),expanded=openProgress.has(String(e.id))?"open":"";
+        if(e.manual)return `<details class="lr-progress-box" data-lr-progress-box="${esc(e.id)}" ${expanded}>
+            <summary><strong>Progresso desta revisão</strong> — ${p.started?"Registro manual iniciado":"Referência não numérica"}</summary>
+            ${due?`<form data-lr-manual="${esc(e.id)}"><label>Anotação do ponto de parada<textarea name="note" maxlength="2000" rows="3" placeholder="Ex.: revisei até o final do capítulo II">${esc(p.note)}</textarea></label>
+            <label>Tempo restante estimado desta etapa (minutos, opcional)<input name="minutes" type="number" min="0" max="1440" step="1" value="${esc(p.remainingMinutes??"")}"></label>
+            <button class="primary-button" type="submit">Salvar progresso manual</button></form>
+            <p class="lr-muted">Registre o ponto de parada; a anotação não representa contagem de artigos. Em branco, mantém a estimativa geral deste ciclo, se houver. Conclua manualmente somente quando revisar toda a referência.</p>`:
+            `<p class="lr-muted">Registro disponível a partir de ${fmt(e.nextDate)}.</p>`}${progressHistoryMarkup(currentProgress(e))}</details>`;
+        const first=p.remainingRanges[0]||rangesOf(e)[0],pct=p.total?Math.round(p.reviewed*100/p.total):0;
+        const links=p.remaining&&L().getReadingLinks?.({...item,articles:L().formatArticleRange(first.start,first.end),rangeStart:first.start,rangeEnd:first.end});
+        return `<details class="lr-progress-box" data-lr-progress-box="${esc(e.id)}" ${expanded}>
+            <summary><strong>Progresso desta revisão</strong> — ${p.reviewed}/${p.total} artigos (${pct}%)</summary>
+            <div class="lr-progress-track" role="progressbar" aria-label="Artigos revisados nesta etapa" aria-valuemin="0" aria-valuemax="${p.total}" aria-valuenow="${p.reviewed}"><div class="lr-progress-fill" style="width:${pct}%"></div></div>
+            <p><strong>Revisados:</strong> ${esc(rangesText(p.reviewedRanges))}</p><p><strong>Restantes:</strong> ${esc(rangesText(p.remainingRanges))}</p>
+            ${due?`${links?`<div class="card-actions"><a class="secondary-button" href="${esc(links.articleUrl||links.fullUrl)}" target="_blank" rel="noopener noreferrer">Continuar no Planalto</a></div>`:""}
+                <form data-lr-progress="${esc(e.id)}"><label>Artigo inicial do trecho<input type="number" name="start" min="1" max="1000000" step="1" required value="${first?.start??""}"></label>
+                <label>Artigo final do trecho<input type="number" name="end" min="1" max="1000000" step="1" required value="${first?.start??""}"></label>
+                <button type="submit" name="action" value="register" class="primary-button">Registrar trecho revisado</button>
+                <button type="submit" name="action" value="remove" class="secondary-button">Remover registro do trecho</button></form>
+                ${p.remaining?`<button type="button" class="secondary-button" data-lr-all="${esc(e.id)}">Marcar todos os artigos revisados</button>`:'<p class="lr-green"><strong>Todos os artigos registrados. Confirme a dificuldade e conclua a revisão abaixo.</strong></p>'}
+                <p class="lr-muted">O registro segue a numeração dos artigos da associação. Inclua subdivisões e artigos com letras dentro do trecho. Não altera leitura, tarefa ou vencimento.</p>`:
+                `<p class="lr-muted">Registro disponível a partir de ${fmt(e.nextDate)}.</p>`}${progressHistoryMarkup(currentProgress(e))}</details>`;
+    }
     function renderEntry({entry:e,item},date){
         const due=e.status==="active"&&e.nextDate<=date,done=e.status==="completed";
         const ranges=e.manual?[null]:e.ranges;
+        const progress=progressFor(e),blocked=!e.manual&&progress.started&&progress.remaining>0;
         return `<details class="lr-item" data-lr-entry="${esc(e.id)}" ${open.has(String(e.id))?"open":""}>
             <summary><strong>${esc(item.law||e.law)}</strong> — ${esc(ranges.map(r=>rangeText(e,r)).join("; "))}
                 · <span class="${done?"lr-green":due?"lr-red":"lr-gold"}">${done?"Ciclo concluído":fmt(e.nextDate)}</span>
@@ -323,24 +419,26 @@
                     ${l.articleUrl?`<a class="secondary-button" href="${esc(l.fullUrl)}" target="_blank" rel="noopener noreferrer">Lei completa</a>`:""}</div>`:
                     '<p class="lr-muted">Fonte oficial não identificada.</p>'}`;
             }).join("")}
+            ${!done?progressMarkup(e,item,due):""}
             ${!done?`<details class="lr-time-estimate"><summary>Estimativa de tempo — ${estimateMinutes(e)===null?"não definida":duration(estimateMinutes(e))}</summary>
                 <form data-lr-estimate="${esc(e.id)}" class="lr-controls"><label>Estimativa personalizada em minutos
                 <input type="number" name="minutes" min="1" max="1440" step="1" value="${esc(inBounds(e.reviewEstimateMinutes,1,1440)?e.reviewEstimateMinutes:"")}" placeholder="Opcional"></label>
                 <button type="submit" class="secondary-button">Salvar estimativa de revisão</button></form>
-                <p class="lr-muted">Deixe em branco e salve para voltar à estimativa automática por artigos. Referências não numéricas sem estimativa ficam fora do total. A estimativa vale para este ciclo, inclusive nas próximas etapas.</p></details>`:""}
+                <p class="lr-muted">Deixe em branco e salve para voltar à estimativa automática por artigos. Referências não numéricas sem estimativa ficam fora do total. Informe o tempo total para o trecho inteiro. Para números de artigos, o tempo restante será proporcional ao progresso; a estimativa vale também nas próximas etapas.</p></details>`:""}
             ${due?`<form data-lr-form="${esc(e.id)}" class="lr-controls"><label>Dificuldade percebida
                 <select name="difficulty" required><option value="normal">Regular</option><option value="hard">Difícil</option><option value="easy">Fácil</option></select></label>
-                <button type="submit" class="primary-button">Registrar revisão concluída</button></form>
-                <small class="lr-muted">Registre somente após revisar. Difícil repete a etapa no menor intervalo.</small>`:
+                <button type="submit" class="primary-button" ${blocked?"disabled":""}>Registrar revisão concluída</button></form>
+                <small class="lr-muted">${blocked?`Faltam ${progress.remaining} artigo(s) para permitir a conclusão manual.`:"Registre somente após revisar toda a referência. Difícil repete a etapa no menor intervalo."}</small>`:
                 done?'<p class="lr-muted">O ciclo terminou. O catálogo permanece inalterado.</p>':
                     '<p class="lr-muted">Registro disponível a partir de '+fmt(e.nextDate)+'.</p>'}
             ${e.history?.length?`<details><summary>Histórico de revisões (${e.history.length})</summary>
-                ${e.history.map(h=>`<p class="lr-muted">${fmt(h.date)} — ${esc(RATINGS[h.rating]||h.rating)}${h.nextDate?" · próxima: "+fmt(h.nextDate):" · ciclo concluído"}</p>`).join("")}</details>`:""}
+                ${e.history.map(h=>`<p class="lr-muted">${fmt(h.date)} — ${esc(RATINGS[h.rating]||h.rating)}${h.nextDate?" · próxima: "+fmt(h.nextDate):" · ciclo concluído"}${h.reviewedRanges?" · "+esc(rangesText(h.reviewedRanges)):""}${h.progress?.note?" · Ponto de parada: "+esc(h.progress.note):""}</p>${progressHistoryMarkup(h.progress)}`).join("")}</details>`:""}
         </details>`;
     }
     function renderReviews(){
         const root=mount("reviews");if(!root)return;
         root.querySelectorAll("details[data-lr-entry]").forEach(e=>e.open?open.add(e.dataset.lrEntry):open.delete(e.dataset.lrEntry));
+        root.querySelectorAll("details[data-lr-progress-box]").forEach(e=>e.open?openProgress.add(e.dataset.lrProgressBox):openProgress.delete(e.dataset.lrProgressBox));
         const valid=validEntries(),date=today(),summary=getSummary();
         const options=[...new Set(valid.map(({entry:e})=>String(e.subjectId)))];
         if(filterSubject&&!options.includes(filterSubject))filterSubject="";
@@ -367,11 +465,23 @@
             });
             root.addEventListener("input",ev=>{if(ev.target.id==="lr-search"){search=ev.target.value;renderReviews()}});
             root.addEventListener("submit",ev=>{
+                const partial=ev.target.closest("form[data-lr-progress]");
+                if(partial){ev.preventDefault();const f=partial.elements;
+                    if(!changeReviewRange(partial.dataset.lrProgress,Number(f.start.value),Number(f.end.value),ev.submitter?.value==="remove"))
+                        notify("Informe um trecho válido, inteiramente dentro desta revisão, e confira o salvamento.","error");return}
+                const manual=ev.target.closest("form[data-lr-manual]");
+                if(manual){ev.preventDefault();const f=manual.elements,raw=f.minutes.value.trim();
+                    if(!saveManualProgress(manual.dataset.lrManual,f.note.value,raw===""?null:Number(raw)))notify("Confira a anotação, o tempo restante e o salvamento.","error");return}
                 const estimate=ev.target.closest("form[data-lr-estimate]");
                 if(estimate){ev.preventDefault();const raw=estimate.elements.minutes.value.trim();
                     if(!setReviewEstimate(estimate.dataset.lrEstimate,raw===""?null:Number(raw)))notify("Informe minutos inteiros de 1 a 1440 ou deixe em branco; confira o salvamento.","error");return}
                 const f=ev.target.closest("form[data-lr-form]");if(!f)return;ev.preventDefault();
-                if(!recordReview(f.dataset.lrForm,f.elements.difficulty.value))notify("Revisão não registrada. Confira a data, o vínculo e o salvamento.","error");
+                const e=activeEntry(f.dataset.lrForm);
+                if(e&&!e.manual&&!progressFor(e).started&&!confirm("Confirma que revisou integralmente todos os artigos desta etapa?"))return;
+                if(!recordReview(f.dataset.lrForm,f.elements.difficulty.value))notify("Revisão não registrada. Confira os artigos restantes, a data, o vínculo e o salvamento.","error");
+            });
+            root.addEventListener("click",ev=>{const button=ev.target.closest("[data-lr-all]");if(!button)return;
+                if(confirm("Confirma que revisou todos os artigos restantes desta etapa? A conclusão do ciclo ainda será manual.")&&!markReviewAll(button.dataset.lrAll))notify("Não foi possível registrar os artigos restantes.","error");
             });
         }
         $("lr-filter").value=filter;$("lr-search").value=search;
@@ -453,7 +563,7 @@
             root.innerHTML=`<h3>Revisões de Lei Seca da data selecionada</h3><p class="lr-muted">${fmt(date)} · ${date>now?"Previsão do calendário atual; não antecipa registros.":"Vencimentos até hoje."}</p>
                 <div class="lr-grid">${metric("Revisões das disciplinas do dia",matched.length)}${metric("Outras disciplinas",due.length-matched.length)}
                     ${metric("Difíceis nas disciplinas do dia",matched.filter(({entry:e})=>e.difficulty==="hard").length)}</div>
-                ${subjects.map(x=>`<div class="lr-row"><span>${esc(name(x.id))}</span><strong>${x.summary.due} revisão(ões) · ${x.summary.numericDue} números de artigos · ${x.summary.manualDue} manual(is)</strong></div>`).join("")}
+                ${subjects.map(x=>`<div class="lr-row"><span>${esc(name(x.id))}</span><strong>${x.summary.due} revisão(ões) · ${x.summary.numericDue} números de artigos restantes · ${x.summary.manualDue} manual(is)</strong></div>`).join("")}
                 <p class="lr-muted">${matched.length?(lawBlock?"Se necessário, use parte do tempo já reservado à Lei Seca; registre só o que realmente estudou.":"Consulte o calendário; nenhum tempo foi acrescentado ao planejamento."):"Nenhuma revisão prevista até a data para as disciplinas programadas."}</p>
                 ${workloadMarkup(getWorkload(date),"Sugestão de tempo para revisões de Lei Seca")}
                 <button class="secondary-button" type="button" data-lr-nav>Acessar revisões de Lei Seca</button>`;
@@ -486,7 +596,7 @@
     }
     window.DeltaLawReviews=Object.freeze({version:VERSION,defaults:DEFAULTS,getIntervals,setIntervals,stageReadingChange,
         seedRecordedReadings,recordReview,getSummary,getDue,getWorkloadSettings,saveWorkloadSettings,estimateMinutes,
-        setReviewEstimate,getWorkload,getUpcomingWorkload,render,init});
+        getReviewProgress,changeReviewRange,markReviewAll,saveManualProgress,setReviewEstimate,getWorkload,getUpcomingWorkload,render,init});
     document.addEventListener("delta:ready",init);
     if(document.readyState!=="loading")init();
 })();
