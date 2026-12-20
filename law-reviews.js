@@ -1,9 +1,10 @@
-/* DELTA STUDY — MISSÃO 17.9.10 — Revisões de Lei Seca v1.0.0.
+/* DELTA STUDY — MISSÃO 17.9.11 — Revisões de Lei Seca v1.1.0.
    Agenda somente leituras efetivamente registradas. Não modifica outras tarefas. */
 (() => {
     "use strict";
-    const VERSION="1.0.0", KEY="lawReviewSchedule";
+    const VERSION="1.1.0", KEY="lawReviewSchedule";
     const DEFAULTS=Object.freeze([7,15,30,60,90,120,180]);
+    const WORKLOAD_DEFAULTS=Object.freeze({rate:30,share:50});
     const RATINGS={hard:"Difícil",normal:"Regular",easy:"Fácil"};
     const DS=()=>window.DeltaStudy, L=()=>window.DeltaLegislation, S=()=>DS()?.getState?.();
     const today=()=>DS().today(), $=id=>document.getElementById(id);
@@ -132,6 +133,97 @@
             numericDue:due.reduce((sum,{entry:e})=>sum+count(e.ranges),0),manualDue:due.filter(({entry:e})=>e.manual).length};
     }
 
+    /* Carga de revisões: estimativas consultivas, sem gerar tarefas nem mudar datas. */
+    const inBounds=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
+    const positive=n=>Number.isFinite(Number(n))?Math.max(0,Number(n)):0;
+    function getWorkloadSettings(s=S()){
+        const rate=s?.settings?.lawReviewRate,share=s?.settings?.lawReviewShare;
+        return {rate:inBounds(rate,1,300)?rate:WORKLOAD_DEFAULTS.rate,
+            share:inBounds(share,0,100)?share:WORKLOAD_DEFAULTS.share};
+    }
+    function saveWorkloadSettings(rate,share){
+        if(!S()||!inBounds(rate,1,300)||!inBounds(share,0,100))return false;
+        return commit("settings",{...S().settings,lawReviewRate:rate,lawReviewShare:share},
+            "Planejamento da carga de revisões de Lei Seca salvo.");
+    }
+    // Estimativa opcional, por ciclo. Nulo significa usar a velocidade geral
+    // para intervalos numéricos; referências manuais ficam sem estimativa.
+    function estimateMinutes(entry,settings=getWorkloadSettings()){
+        if(inBounds(entry?.reviewEstimateMinutes,1,1440))return entry.reviewEstimateMinutes;
+        if(!entry||entry.manual)return null;
+        const articles=count(entry.ranges);
+        return articles>0?Math.ceil(articles*60/settings.rate):null;
+    }
+    function setReviewEstimate(id,minutes){
+        if(minutes!==null&&!inBounds(minutes,1,1440))return false;
+        const entry=validEntries().find(r=>same(r.entry.id,id))?.entry;
+        if(!entry||entry.status!=="active")return false;
+        const next={...entry};
+        if(minutes===null)delete next.reviewEstimateMinutes;else next.reviewEstimateMinutes=minutes;
+        return commit(KEY,schedule().map(e=>same(e?.id,id)?next:e),"Estimativa de revisão salva.");
+    }
+    function timeBudget(date,settings=getWorkloadSettings(),s=S()){
+        const bySubject=new Map();
+        if(!s||!validDate(date)||date<today())return bySubject;
+        const day=arr(s.planning).find(d=>d?.date===date);
+        for(const t of arr(day?.tasks)){
+            if(!t||t.type!=="law"||t.completed===true||["cancelled","rescheduled","completed"].includes(t.status))continue;
+            const id=t.subjectId??(arr(day.subjectIds).length>1?null:day.subjectId??arr(day.subjectIds)[0]);
+            if(id==null)continue; // Nunca atribuir um bloco ambíguo a outra disciplina.
+            const key=String(id),row=bySubject.get(key)||{subjectId:key,remaining:0,budget:0};
+            const logs=arr(s.studyLogs).filter(l=>same(l?.taskId,t.id)&&l.date===date);
+            // O registro diário vinculado normalmente replica actualMinutes;
+            // usar o maior valor observado em vez de somá-los duas vezes.
+            const used=Math.max(positive(t.actualMinutes),...logs.map(l=>positive(l.minutes)));
+            row.remaining+=Math.floor(Math.max(0,positive(t.plannedMinutes)-used));
+            bySubject.set(key,row);
+        }
+        for(const row of bySubject.values())row.budget=Math.floor(row.remaining*settings.share/100);
+        return bySubject;
+    }
+    function estimateRows(rows,settings){
+        return rows.reduce((tot,{entry:e})=>{
+            const min=estimateMinutes(e,settings);
+            tot.cycles++;if(min===null)tot.unknown++;else tot.minutes+=min;
+            if(!e.manual)tot.articles+=count(e.ranges);
+            return tot;
+        },{cycles:0,minutes:0,unknown:0,articles:0});
+    }
+    function getWorkload(date=today()){
+        if(!validDate(date)||date<today())return null;
+        const cfg=getWorkloadSettings(),due=getDue(null,date),capacity=timeBudget(date,cfg);
+        const debt=estimateRows(due,cfg),late=estimateRows(due.filter(r=>r.entry.nextDate<date),cfg);
+        const rows=new Map([...capacity].map(([id,v])=>[id,{...v,required:0,unknown:0,cycles:0,allocated:0,items:[]}]));
+        for(const {entry:e,item} of due){
+            const id=String(e.subjectId);let row=rows.get(id);
+            if(!row){row={subjectId:id,remaining:0,budget:0,required:0,unknown:0,cycles:0,allocated:0,items:[]};rows.set(id,row)}
+            const minutes=estimateMinutes(e,cfg);row.cycles++;
+            let suggested=0;
+            if(minutes===null)row.unknown++;
+            else{
+                row.required+=minutes;
+                suggested=Math.min(minutes,Math.max(0,row.budget-row.allocated));
+                row.allocated+=suggested;
+            }
+            row.items.push({id:e.id,law:item.law||e.law,articles:e.manual?String(e.sourceArticles||""):e.ranges.map(r=>L().formatArticleRange(r.start,r.end)).join("; "),
+                date:e.nextDate,difficulty:e.difficulty,minutes,suggested});
+        }
+        const subjects=[...rows.values()].map(row=>({...row,shortfall:Math.max(0,row.required-row.allocated)}));
+        const sum=k=>subjects.reduce((n,row)=>n+row[k],0);
+        return {date,rate:cfg.rate,share:cfg.share,...debt,late,remaining:sum("remaining"),budget:sum("budget"),
+            suggested:sum("allocated"),shortfall:sum("shortfall"),subjects};
+    }
+    // Próximos sete dias: apenas os próximos vencimentos atualmente agendados.
+    // Não presume conclusões ou novas leituras, nem repete o mesmo ciclo nos dias seguintes.
+    function getUpcomingWorkload(){
+        const now=today(),cfg=getWorkloadSettings();
+        const future=validEntries().filter(({entry:e})=>e.status==="active"&&e.nextDate>now&&e.nextDate<=addDays(now,7));
+        return { ...estimateRows(future,cfg),days:Array.from({length:7},(_,i)=>{
+            const date=addDays(now,i+1),rows=future.filter(({entry:e})=>e.nextDate===date);
+            return {date,...estimateRows(rows,cfg)};
+        })};
+    }
+
     /* Interface isolada em quatro páginas, sem substituir os módulos existentes. */
     let initialized=false,filter="due",filterSubject="",search="";
     const open=new Set();
@@ -156,11 +248,43 @@
             .lr-controls label{flex:1 1 155px}
             .lr-controls select,.lr-controls input{width:100%;box-sizing:border-box}
             .lr-row{padding:12px 0;border-bottom:1px solid #293747;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+            .lr-workload{margin-top:18px;padding-top:16px;border-top:1px solid #293747}
+            .lr-workload details>summary{cursor:pointer}
+            .lr-workload h3,.lr-workload h4{color:#d8b66a;margin:0 0 12px}
+            .lr-time-estimate{margin:12px 0;padding-top:10px;border-top:1px solid #293747}
+            .lr-time-estimate summary{cursor:pointer}
             .lr-red{color:#ef7878}.lr-green{color:#36b584}.lr-gold{color:#d8b66a}`;
         document.head.appendChild(x);
     }
     const metric=(label,value)=>`<div class="lr-metric"><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`;
     const rangeText=(e,r)=>r?L().formatArticleRange(r.start,r.end):String(e.sourceArticles||"");
+    const duration=n=>{const m=Math.max(0,Math.round(n));return m>=60?`${Math.floor(m/60)}h ${String(m%60).padStart(2,"0")}min`:`${m}min`};
+    function workloadMarkup(w,title){
+        if(!w)return "";
+        const subjects=w.subjects.filter(r=>r.cycles);
+        return `<section class="lr-workload"><h3>${esc(title)}</h3>
+            <p class="lr-muted">${fmt(w.date)} · ${w.rate} artigos/hora · até ${w.share}% do tempo restante de Lei Seca de cada disciplina.</p>
+            <div class="lr-grid">${metric("Tempo estimado pendente",duration(w.minutes))}${metric("Limite de tempo no dia",duration(w.budget))}
+                ${metric("Tempo sugerido",duration(w.suggested))}${metric("Tempo sem encaixe",duration(w.shortfall))}</div>
+            <p class="lr-muted">${w.cycles} ciclo(s) vencido(s) ou para a data · ${w.unknown} sem estimativa, fora dos totais de tempo.
+                ${w.remaining?`Restante estimado dos blocos: ${duration(w.remaining)}; sem sugestão de revisão: ${duration(w.remaining-w.suggested)}.`:"Não há tempo restante identificado nos blocos de Lei Seca."}</p>
+            ${subjects.length?`<details class="lr-item"><summary><strong>Distribuição sugerida por disciplina</strong></summary>
+                ${subjects.map(r=>`<details class="lr-item"><summary><strong>${esc(name(r.subjectId))}</strong> · ${duration(r.allocated)} sugerido(s) de ${duration(r.required)} estimados${r.unknown?` · ${r.unknown} sem estimativa`:""}</summary>
+                    <p class="lr-muted">Blocos restantes: ${duration(r.remaining)} · limite: ${duration(r.budget)} · sem encaixe: ${duration(r.shortfall)}.</p>
+                    ${r.items.map(i=>`<div class="lr-row"><div><strong>${esc(i.law)}</strong> — ${esc(i.articles)}<p class="lr-muted">Vencimento: ${fmt(i.date)}${i.difficulty?" · "+esc(RATINGS[i.difficulty]||""):""}</p></div>
+                        <span>${i.minutes===null?"Defina a estimativa de tempo":i.suggested===0?`${duration(i.minutes)} · sem encaixe`:i.suggested===i.minutes?`${duration(i.suggested)} · revisão completa`:`${duration(i.suggested)} de ${duration(i.minutes)} · sugestão parcial`}</span></div>`).join("")}</details>`).join("")}</details>`:"<p class=\"lr-muted\">Nenhuma revisão prevista até esta data.</p>"}
+            <p class="lr-muted">Prioridade: vencidas, difíceis e demais vencimentos por data, respeitando o tempo de cada disciplina. Sugestão parcial não registra progresso nem conclui o ciclo; conclua apenas após revisar todo o trecho. Nenhum horário ou tarefa foi alterado.</p></section>`;
+    }
+    function forecastMarkup(w){
+        const upcoming=getUpcomingWorkload();
+        return `<section class="lr-workload"><h3>Acúmulo e próximos vencimentos de Lei Seca</h3>
+            <div class="lr-grid">${metric("Tempo vencido",duration(w.late.minutes))}${metric("Vencidas sem estimativa",w.late.unknown)}
+                ${metric("Próximos 7 dias — ciclos",upcoming.cycles)}${metric("Próximos 7 dias — tempo",duration(upcoming.minutes))}</div>
+            <p class="lr-muted">${w.late.cycles} revisão(ões) vencida(s). Nos próximos sete dias, ${upcoming.unknown} ciclo(s) sem estimativa, fora do total de tempo.</p>
+            <details class="lr-item"><summary><strong>Calendário dos próximos 7 dias</strong></summary>
+                ${upcoming.days.map(r=>`<div class="lr-row"><strong>${fmt(r.date)}</strong><span>${r.cycles} revisão(ões) · ${duration(r.minutes)}${r.unknown?` · ${r.unknown} sem estimativa`:""}</span></div>`).join("")}</details>
+            <p class="lr-muted">Somente o próximo vencimento de cada ciclo já existente. Não prevê novas leituras, novas etapas nem o acúmulo que poderá ser quitado até lá. Contagem numérica por associação, não de artigos únicos.</p></section>`;
+    }
     function renderEntry({entry:e,item},date){
         const due=e.status==="active"&&e.nextDate<=date,done=e.status==="completed";
         const ranges=e.manual?[null]:e.ranges;
@@ -177,6 +301,11 @@
                     ${l.articleUrl?`<a class="secondary-button" href="${esc(l.fullUrl)}" target="_blank" rel="noopener noreferrer">Lei completa</a>`:""}</div>`:
                     '<p class="lr-muted">Fonte oficial não identificada.</p>'}`;
             }).join("")}
+            ${!done?`<details class="lr-time-estimate"><summary>Estimativa de tempo — ${estimateMinutes(e)===null?"não definida":duration(estimateMinutes(e))}</summary>
+                <form data-lr-estimate="${esc(e.id)}" class="lr-controls"><label>Estimativa personalizada em minutos
+                <input type="number" name="minutes" min="1" max="1440" step="1" value="${esc(inBounds(e.reviewEstimateMinutes,1,1440)?e.reviewEstimateMinutes:"")}" placeholder="Opcional"></label>
+                <button type="submit" class="secondary-button">Salvar estimativa de revisão</button></form>
+                <p class="lr-muted">Deixe em branco e salve para voltar à estimativa automática por artigos. Referências não numéricas sem estimativa ficam fora do total. A estimativa vale para este ciclo, inclusive nas próximas etapas.</p></details>`:""}
             ${due?`<form data-lr-form="${esc(e.id)}" class="lr-controls"><label>Dificuldade percebida
                 <select name="difficulty" required><option value="normal">Regular</option><option value="hard">Difícil</option><option value="easy">Fácil</option></select></label>
                 <button type="submit" class="primary-button">Registrar revisão concluída</button></form>
@@ -203,7 +332,7 @@
         const groups=new Map();
         rows.forEach(r=>{const id=String(r.entry.subjectId);if(!groups.has(id))groups.set(id,[]);groups.get(id).push(r)});
         if(!root.querySelector("#lr-review-list")){
-            root.innerHTML=`<h2>Revisões de Lei Seca</h2><div id="lr-stats"></div>
+            root.innerHTML=`<h2>Revisões de Lei Seca</h2><div id="lr-stats"></div><div id="lr-workload-reviews"></div>
                 <div class="lr-controls"><label>Situação<select id="lr-filter"><option value="due">Pendentes até hoje</option>
                     <option value="upcoming">Próximas</option><option value="completed">Ciclos concluídos</option>
                     <option value="all">Todos os ciclos</option></select></label>
@@ -216,6 +345,9 @@
             });
             root.addEventListener("input",ev=>{if(ev.target.id==="lr-search"){search=ev.target.value;renderReviews()}});
             root.addEventListener("submit",ev=>{
+                const estimate=ev.target.closest("form[data-lr-estimate]");
+                if(estimate){ev.preventDefault();const raw=estimate.elements.minutes.value.trim();
+                    if(!setReviewEstimate(estimate.dataset.lrEstimate,raw===""?null:Number(raw)))notify("Informe minutos inteiros de 1 a 1440 ou deixe em branco; confira o salvamento.","error");return}
                 const f=ev.target.closest("form[data-lr-form]");if(!f)return;ev.preventDefault();
                 if(!recordReview(f.dataset.lrForm,f.elements.difficulty.value))notify("Revisão não registrada. Confira a data, o vínculo e o salvamento.","error");
             });
@@ -225,6 +357,8 @@
         $("lr-subject").value=filterSubject;
         $("lr-stats").innerHTML=`<div class="lr-grid">${metric("Vencidas",summary.late)}${metric("Para hoje",summary.today)}
             ${metric("Próximas",summary.upcoming)}${metric("Ciclos concluídos",summary.completed)}</div>`;
+        const workload=getWorkload(),target=$("lr-workload-reviews"),markup=workloadMarkup(workload,"Carga de revisões de Lei Seca");
+        if(target._lrMarkup!==markup){target.innerHTML=markup;target._lrMarkup=markup}
         $("lr-review-list").innerHTML=rows.length?[...groups].map(([id,items])=>`<h3>${esc(name(id))} — ${items.length}</h3>${items.map(r=>renderEntry(r,date)).join("")}`).join(""):
             "<p>Nenhuma revisão encontrada nesta seleção.</p>";
     }
@@ -233,7 +367,8 @@
         DS()?.navigate?.("reviews");$("lr-review-root")?.scrollIntoView?.({block:"start"});
     }
     function renderSettings(){
-        const root=mount("settings");if(!root||root.querySelector("#lr-interval-form"))return;
+        const root=mount("settings");if(!root)return;
+        if(root.querySelector("#lr-interval-form")){renderWorkloadSettings(root);return}
         root.innerHTML=`<h2>Intervalos de revisão de Lei Seca</h2>
             <form id="lr-interval-form"><label for="lr-intervals">Intervalos em dias, separados por vírgula</label>
                 <input id="lr-intervals" value="${esc(getIntervals().join(", "))}" required>
@@ -252,6 +387,31 @@
             if(confirm("Iniciar hoje os ciclos das leituras já registradas e ainda sem revisão, sem modificar o catálogo?")&&seedRecordedReadings()===null)
                 notify("Não foi possível salvar os ciclos.","error");
         });
+        renderWorkloadSettings(root);
+    }
+    function renderWorkloadSettings(root){
+        const cfg=getWorkloadSettings(),signature=JSON.stringify(cfg);
+        let form=$("lr-workload-form");
+        if(!form){
+            const box=document.createElement("section");box.className="lr-workload";
+            box.innerHTML=`<h3>Planejamento da carga de revisões de Lei Seca</h3>
+                <form id="lr-workload-form" class="lr-controls"><label>Velocidade estimada de revisão (artigos/hora)
+                <input id="lr-review-rate" type="number" min="1" max="300" step="1" required></label>
+                <label>Limite de revisão (% do tempo restante de Lei Seca)
+                <input id="lr-review-share" type="number" min="0" max="100" step="1" required></label>
+                <button type="submit" class="primary-button">Salvar planejamento de revisões</button></form>
+                <p class="lr-muted">A velocidade de leitura inicial não muda. O limite se aplica ao tempo restante dos blocos não finalizados da mesma disciplina, descontando minutos já registrados. Não conta cronômetro ainda não salvo. Intervalos numéricos são estimados por ciclo; referências manuais ou artigos longos podem receber uma estimativa personalizada em Revisões. Nenhum horário é modificado.</p>`;
+            root.appendChild(box);form=$("lr-workload-form");
+            form.addEventListener("submit",ev=>{ev.preventDefault();
+                const rate=$("lr-review-rate").value,share=$("lr-review-share").value;
+                if(!rate.trim()||!share.trim()||!saveWorkloadSettings(Number(rate),Number(share)))notify("Informe velocidade inteira de 1 a 300 e limite inteiro de 0 a 100%; confira o salvamento.","error");
+            });
+        }
+        // Atualizações não relacionadas não apagam o que o usuário está digitando.
+        // Uma revisão das configurações vinda da nuvem atualiza os campos.
+        if(form._lrSettingsSignature!==signature){
+            $("lr-review-rate").value=String(cfg.rate);$("lr-review-share").value=String(cfg.share);form._lrSettingsSignature=signature;
+        }
     }
     function renderDaily(){
         const root=mount("daily");if(!root)return;
@@ -273,6 +433,7 @@
                     ${metric("Difíceis nas disciplinas do dia",matched.filter(({entry:e})=>e.difficulty==="hard").length)}</div>
                 ${subjects.map(x=>`<div class="lr-row"><span>${esc(name(x.id))}</span><strong>${x.summary.due} revisão(ões) · ${x.summary.numericDue} números de artigos · ${x.summary.manualDue} manual(is)</strong></div>`).join("")}
                 <p class="lr-muted">${matched.length?(lawBlock?"Se necessário, use parte do tempo já reservado à Lei Seca; registre só o que realmente estudou.":"Consulte o calendário; nenhum tempo foi acrescentado ao planejamento."):"Nenhuma revisão prevista até a data para as disciplinas programadas."}</p>
+                ${workloadMarkup(getWorkload(date),"Sugestão de tempo para revisões de Lei Seca")}
                 <button class="secondary-button" type="button" data-lr-nav>Acessar revisões de Lei Seca</button>`;
         }
         root.querySelector("[data-lr-nav]")?.addEventListener("click",()=>showReviews(date>now));
@@ -287,6 +448,8 @@
             ${rows.map(r=>`<div class="lr-row"><strong>${esc(name(r.id))}</strong><span>${r.late} vencida(s) · ${r.today} para hoje · ${r.hardDue} difícil(is)</span></div>`).join("")}
             <p class="lr-muted">${s.due?"Priorize revisões vencidas e trechos avaliados como difíceis.":"Nenhuma revisão de lei seca pendente até hoje."}
                 Painel consultivo: não altera o ranking, os horários ou a conclusão das tarefas.</p>
+            ${forecastMarkup(getWorkload())}
+            ${workloadMarkup(getWorkload(),"Sugestão de tempo para revisões de Lei Seca")}
             <button type="button" class="secondary-button" data-lr-nav>Acessar revisões de Lei Seca</button>`;
         root.querySelector("[data-lr-nav]")?.addEventListener("click",()=>showReviews());
     }
@@ -300,7 +463,8 @@
         render();
     }
     window.DeltaLawReviews=Object.freeze({version:VERSION,defaults:DEFAULTS,getIntervals,setIntervals,stageReadingChange,
-        seedRecordedReadings,recordReview,getSummary,getDue,render,init});
+        seedRecordedReadings,recordReview,getSummary,getDue,getWorkloadSettings,saveWorkloadSettings,estimateMinutes,
+        setReviewEstimate,getWorkload,getUpcomingWorkload,render,init});
     document.addEventListener("delta:ready",init);
     if(document.readyState!=="loading")init();
 })();
