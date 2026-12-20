@@ -1,7 +1,7 @@
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
-   Missão 17.9.9.2 — vínculos de lei seca por conteúdo
+   Missão 17.9.9.4 — distribuição dos artigos de lei seca
    planner.js
 ===================================================== */
 
@@ -596,6 +596,209 @@ const DeltaPlanner = (() => {
         return [...unique.values()];
     }
 
+    const lawText = value => String(value ?? "").normalize("NFD")
+        .replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+    const lawTopic = value => lawText(value).replace(/^(\d+)\.\s*/,"$1.");
+    const readingKey = row => JSON.stringify([lawText(row.law),lawText(row.sourceArticles ?? row.articles)]);
+    const lawTaskActive = task => !["cancelled","rescheduled"].includes(task.status);
+    const lawSubjectId = (day,task) => task.subjectId ??
+        (Array.isArray(day.subjectIds) && day.subjectIds.length > 1 ? null : day.subjectId);
+
+    function lawTaskContexts(day, task) {
+        const subjectId = lawSubjectId(day,task);
+        const topics = [...(task.topics || []), ...(task.articles || []).map(row => row.title)].filter(Boolean);
+        const keys = new Set(topics.map(lawTopic));
+        const contexts = (day.tasks || []).filter(other =>
+            other.type === "theory" && String(lawSubjectId(day,other)) === String(subjectId))
+            .flatMap(other => other.contents || [])
+            .filter(content => !keys.size || keys.has(lawTopic(content.title)));
+        (task.articles || []).forEach(row =>
+            (row.contentIds || []).forEach(id => contexts.push({contentId:id,title:row.title})));
+        topics.forEach(title => {
+            if (!contexts.some(content => lawTopic(content.title) === lawTopic(title))) contexts.push({title});
+        });
+        return contexts;
+    }
+
+    function buildLawPlan(subjectId, currentRows, minutes, plan, date) {
+        const api = window.DeltaLegislation;
+        if (typeof api?.getArticleProgress !== "function") return {articles:currentRows};
+        const s = state();
+        const subject = String(subjectId);
+        const associations = new Map((s.legislation || [])
+            .filter(item => String(item.subjectId) === subject)
+            .map(item => [String(item.id),item]));
+        const candidates = new Map();
+        const inline = new Map();
+        const reserved = new Map();
+        const reservedManual = new Set();
+        const reservedInline = new Set();
+        const addId = id => {
+            const item = associations.get(String(id));
+            if (item && item.completed !== true && !candidates.has(String(id))) candidates.set(String(id),item);
+        };
+        const addRows = (rows, includeInline = false) => rows.forEach(row => {
+            if (row.associationIds?.length) row.associationIds.forEach(addId);
+            else if (includeInline && row.articles) inline.set(readingKey(row),row);
+        });
+        const today = DS.today();
+        // Anteriores: filas de conteúdos que entraram no planejamento, ainda que
+        // não tenham coubido no bloco de lei seca. Não reservamos tempo passado.
+        const referenced = [...plan].sort((a,b)=>a.date.localeCompare(b.date));
+        for (const day of referenced) {
+            for (const task of day.tasks || []) {
+                if (task.type !== "law" || !lawTaskActive(task) ||
+                    String(lawSubjectId(day,task)) !== subject) continue;
+                if (day.date < date) {
+                    (task.lawCandidates || []).forEach(addId);
+                    addRows(task.articles || []);
+                    // Compatibilidade: recuperar vínculos dos planos antigos.
+                    if (task.lawPlanVersion !== 1) {
+                        api.getAssociationsForContents(subjectId,lawTaskContexts(day,task),s)
+                            .forEach(item => addId(item.id));
+                    }
+                }
+                if (day.date < today || task.completed === true || task.lawStudyRecorded === true ||
+                    Number(task.actualMinutes || 0) > 0 || task.status === "partial") continue;
+                // Uma parte prevista em outra sessão futura não deve ser repetida.
+                (task.articles || []).forEach(row => {
+                    if (!row.associationIds?.length) {
+                        if (task.lawPlanVersion === 1) reservedInline.add(readingKey(row));
+                        return;
+                    }
+                    if (task.lawPlanVersion !== 1) return;
+                    row.associationIds.forEach(id => {
+                        const item = associations.get(String(id));
+                        if (!item || readingKey(item) !== readingKey(row)) return;
+                        const key = String(id);
+                        if (api.getSegmentProgress(item,row.rangeStart,row.rangeEnd)) {
+                            if (!reserved.has(key)) reserved.set(key,[]);
+                            reserved.get(key).push({start:row.rangeStart,end:row.rangeEnd});
+                        } else if (row.manual === true) reservedManual.add(key);
+                    });
+                });
+            }
+        }
+        // Prioriza também leituras iniciadas manualmente no catálogo.
+        associations.forEach(item => {
+            const progress = api.getArticleProgress(item);
+            if (progress && progress.read > 0 && progress.remaining > 0) addId(item.id);
+        });
+        addRows(currentRows,true);
+        const lawCandidates = [...candidates.values()].map(item => item.id);
+        const rate = api.getReadingRate(s);
+        let capacity = Math.max(0,Math.floor(Number(minutes)*rate/60));
+        const articles = [];
+        const pending = new Map();
+        for (const [id,item] of candidates) {
+            const progress = api.getArticleProgress(item);
+            if (!progress) {
+                if (!reservedManual.has(id)) pending.set(id,null);
+            } else {
+                const gaps = api.subtractRanges(progress,[...progress.ranges,...(reserved.get(id)||[])]);
+                if (gaps.length) pending.set(id,gaps);
+            }
+        }
+        const makeRow = (item, ids, extra) => ({
+            law:item.law,lawKey:item.lawKey || "",url:item.url || "",
+            articles:item.articles,sourceArticles:item.articles,title:item.topic,
+            associationIds:ids.map(id=>associations.get(id).id),
+            contentIds:[...new Set(ids.map(id=>associations.get(id).contentId).filter(Boolean))],
+            ...extra
+        });
+        // Agrupa passagens idênticas quando os vínculos têm o mesmo trecho
+        // faltante. O orçamento é consumido uma vez; o registro é individual.
+        for (const [id,gaps] of pending) {
+            if (!pending.has(id)) continue;
+            const item = associations.get(id);
+            if (gaps === null) {
+                if (articles.length) break;
+                const group = [...pending].filter(([key,other]) =>
+                    other === null && readingKey(associations.get(key)) === readingKey(item)).map(([key])=>key);
+                articles.push(makeRow(item,group,{manual:true}));
+                break;
+            }
+            if (capacity <= 0) break;
+            for (const gap of gaps) {
+                if (capacity <= 0) break;
+                const end = Math.min(gap.end,gap.start+capacity-1);
+                const group = [...pending].filter(([key,other]) => other &&
+                    readingKey(associations.get(key)) === readingKey(item) &&
+                    other.some(part=>part.start<=gap.start && part.end>=end)).map(([key])=>key);
+                articles.push(makeRow(item,group,{
+                    articles:api.formatArticleRange(gap.start,end),
+                    rangeStart:gap.start,rangeEnd:end
+                }));
+                capacity -= end-gap.start+1;
+                group.forEach(key => {
+                    // Atualiza pendência local dos outros vínculos da mesma passagem.
+                    const rest = pending.get(key).flatMap(part => {
+                        if (part.end<gap.start || part.start>end) return [part];
+                        return [...(part.start<gap.start ? [{start:part.start,end:gap.start-1}] : []),
+                            ...(part.end>end ? [{start:end+1,end:part.end}] : [])];
+                    });
+                    if (rest.length) pending.set(key,rest); else pending.delete(key);
+                });
+            }
+        }
+        // Leitura que não tem associação individual: não inferir seu progresso
+        // e não misturar com artigos de quantidade conhecida.
+        if (!articles.length && !pending.size) {
+            const unknown = [...inline.values()].find(row=>!reservedInline.has(readingKey(row)));
+            if (unknown) articles.push({...unknown,sourceArticles:unknown.articles,manual:true});
+        }
+        const reason = articles.length ?
+            (articles.some(row=>row.manual) ? "Leitura manual: a extensão não pode ser estimada com segurança." :
+                "Ler os trechos de lei seca distribuídos conforme o tempo disponível.") :
+            capacity <= 0 && pending.size ? "Tempo insuficiente para um artigo pela velocidade configurada." :
+            lawCandidates.length ? "Leituras pendentes já distribuídas nas próximas sessões." :
+            "Sem leitura pendente vinculada aos assuntos programados.";
+        return {articles,lawCandidates,lawPlanVersion:1,lawReadingRate:rate,description:reason};
+    }
+
+    // Atualiza exclusivamente as tarefas de lei seca ainda não iniciadas.
+    // Não altera a seleção de disciplinas, datas, horas, IDs ou outras tarefas.
+    function redistributeLawFuture(options = {}) {
+        const s = state();
+        const prior = s.planning;
+        const today = DS.today();
+        const ordered = [...prior].sort((a,b)=>a.date.localeCompare(b.date));
+        const preserve = day => day.date < today || hasActivity(day);
+        const plan = ordered.filter(preserve);
+        let changed = 0;
+        for (const day of ordered.filter(day => !preserve(day))) {
+            const copy = {...day,tasks:(day.tasks || []).map(task => {
+                if (task.type !== "law" || !lawTaskActive(task) || !lawSubjectId(day,task)) return task;
+                const subjectId = lawSubjectId(day,task);
+                const current = selectLegislation(subjectId,lawTaskContexts(day,task));
+                // Não perder a fila existente ao ajustar a velocidade.
+                if (task.lawCandidates?.length) current.push({associationIds:task.lawCandidates});
+                (task.articles || []).forEach(row => {
+                    if (!row.associationIds?.length && row.articles && row.law) {
+                        current.push({...row,articles:row.sourceArticles || row.articles});
+                    }
+                });
+                changed++;
+                return {...task,...buildLawPlan(subjectId,current,task.plannedMinutes,plan,day.date)};
+            })};
+            plan.push(copy);
+        }
+        if (!changed) {
+            if (!options.silent) DS.notify("Não há tarefas de lei seca futuras sem registros para redistribuir.");
+            return Boolean(options.silent);
+        }
+        const previousSettings = s.settings;
+        s.settings = {...s.settings,lawLastRedistributedDate:today};
+        s.planning = plan.sort((a,b)=>a.date.localeCompare(b.date));
+        if (!DS.commit(options.silent ? undefined :
+            changed+" blocos de lei seca redistribuídos; demais tarefas preservadas.")) {
+            s.planning = prior;
+            s.settings = previousSettings;
+            return false;
+        }
+        return true;
+    }
+
     /* =================================================
        CRIAÇÃO DAS TAREFAS
     ================================================= */
@@ -651,9 +854,10 @@ const DeltaPlanner = (() => {
             ? contents
             : getPendingContents(subject.id).slice(0, 1);
 
-        const articles = distribution.law > 0
-            ? selectLegislation(subject.id, topicContents)
-            : [];
+        const lawPlan = distribution.law > 0
+            ? buildLawPlan(subject.id,selectLegislation(subject.id,topicContents),distribution.law,plan,date)
+            : {articles:[]};
+        const articles = lawPlan.articles;
 
         const topics = [...new Set(
             topicContents.map(content => content.title).filter(Boolean)
@@ -699,13 +903,13 @@ const DeltaPlanner = (() => {
 
                     subjectId: subject.id,
 
-                    articles,
+                    ...lawPlan,
 
                     topics,
 
-                    description: articles.length
+                    description: lawPlan.description || (articles.length
                         ? "Ler os artigos vinculados."
-                        : "Artigos a definir no catálogo de legislação."
+                        : "Artigos a definir no catálogo de legislação.")
 
                 }
 
@@ -951,7 +1155,8 @@ const DeltaPlanner = (() => {
             task.status === "in-progress" ||
 
             Boolean(task.notes) ||
-            Boolean(task.completedAt)
+            Boolean(task.completedAt) ||
+            task.lawStudyRecorded === true
 
         ) || (state().studyLogs || []).some(log =>
 
@@ -1080,6 +1285,10 @@ const DeltaPlanner = (() => {
         }
 
         const previousPlan = state().planning;
+        const previousSettings = state().settings;
+        if (plan.some(day => (day.tasks || []).some(task => task.lawPlanVersion === 1))) {
+            state().settings = {...previousSettings,lawLastRedistributedDate:DS.today()};
+        }
         state().planning = plan.sort(
             (a, b) => a.date.localeCompare(b.date)
         );
@@ -1087,7 +1296,10 @@ const DeltaPlanner = (() => {
         const saved = DS.commit(
             `Planejamento de ${days} dias gerado.`
         );
-        if (!saved) state().planning = previousPlan;
+        if (!saved) {
+            state().planning = previousPlan;
+            state().settings = previousSettings;
+        }
         return saved;
 
     }
@@ -2016,7 +2228,7 @@ const DeltaPlanner = (() => {
 
     return {
 
-        version: "1.3.0",
+        version: "1.4.0",
         daySubjectIds,
         daySubjectLabel,
         taskSubjectId,
@@ -2038,6 +2250,8 @@ const DeltaPlanner = (() => {
         selectTheory,
 
         selectLegislation,
+        buildLawPlan,
+        redistributeLawFuture,
 
         getDay,
 
