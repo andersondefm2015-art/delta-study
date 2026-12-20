@@ -1,10 +1,10 @@
 
 /* ==========================================================
    DELTA STUDY
-   MISSÃO 17.4.3 — MENTOR INTELIGENTE NA MISSÃO DO DIA
+   MISSÃO 17.9.8 — MENTOR INTELIGENTE COM MÚLTIPLAS DISCIPLINAS
 
    Arquivo: mentor-daily.js
-   Versão: 1.0.0
+   Versão: 1.1.0
 
    Integrações:
    - DeltaStudy
@@ -22,7 +22,7 @@
 
     "use strict";
 
-    const VERSION = "1.0.0";
+    const VERSION = "1.1.0";
     const ROOT_ID = "mentor-daily-root";
     const STYLE_ID = "mentor-daily-styles";
 
@@ -765,7 +765,7 @@
 
     }
 
-    function getPriority(diagnostic, subject) {
+    function getPriority(diagnostic, subject, providedRanking = null) {
 
         const data = diagnostic?.priority;
 
@@ -779,12 +779,12 @@
 
             const adaptive = window.DeltaMentorAdaptive;
 
-            if (
-                typeof adaptive?.getRanking ===
-                "function"
-            ) {
+            if (Array.isArray(providedRanking) ||
+                typeof adaptive?.getRanking === "function" ||
+                typeof adaptive?.getPriorities === "function") {
 
-                const ranking = adaptive.getRanking();
+                const ranking = providedRanking ??
+                    (adaptive.getRanking?.() || adaptive.getPriorities?.() || []);
 
                 const match = array(ranking).find(
                     item => matchesSubject(item, subject)
@@ -798,7 +798,8 @@
                     );
 
                     adaptiveLevel =
-                        match.level ||
+                        match.level?.label ||
+                        (typeof match.level === "string" ? match.level : null) ||
                         match.classification ||
                         null;
 
@@ -823,7 +824,8 @@
 
                 adaptiveLevel ||
 
-                data?.level ||
+                data?.level?.label ||
+                (typeof data?.level === "string" ? data.level : null) ||
 
                 "Não avaliada",
 
@@ -993,6 +995,13 @@
     function taskCategory(task) {
 
         const type = normalize(task?.type);
+        const exact = {
+            theory: "theory", law: "legislation", legislation: "legislation",
+            jurisprudence: "jurisprudence", questions: "questions",
+            review: "review", simulation: "simulation"
+        };
+        // O nome da disciplina no título não pode alterar a categoria da tarefa.
+        if (exact[type]) return exact[type];
 
         const title = normalize(task?.title);
 
@@ -1613,82 +1622,44 @@
        15 — ANÁLISE COMPLETA DA MISSÃO
        ====================================================== */
 
-    function analyze(date = today()) {
+    // Agrupa pelo identificador da tarefa (a disciplina do dia é o fallback legado).
+    function subjectGroups(day) {
+        const groups = new Map();
+        for (const task of array(day?.tasks)) {
+            if (!task) continue;
+            const id = task.subjectId ?? day.subjectId ?? null;
+            const key = id == null ? "__unassigned__" : String(id);
+            const item = groups.get(key) || {
+                subject: getSubject(id, task.subjectName),
+                id, name: task.subjectName || null, tasks: []
+            };
+            item.tasks.push(task);
+            groups.set(key, item);
+        }
+        if (!groups.size && day?.subjectId != null) {
+            const subject = getSubject(day.subjectId, day.subjectName);
+            groups.set(String(day.subjectId), {subject, id: day.subjectId,
+                name: day.subjectName, tasks: []});
+        }
+        return [...groups.values()];
+    }
 
-        const state = getState();
-
-        if (!state) return null;
-
-        const day = getDay(date);
-
-        const type = getDayType(day);
-
+    function analyzeSubjectGroup(day, group, diagnosticReport, ranking, base) {
+        const subject = group.subject;
+        const planned = group.tasks.reduce((sum, task) =>
+            sum + Math.max(0, number(task.plannedMinutes ?? task.minutes)), 0);
         const report = {
-
-            date,
-
-            type,
-
-            generatedAt: new Date().toISOString(),
-
-            motivation: getMotivationalMessage(date),
-
+            ...base,
             subject: null,
-
+            time: getTimeDistribution({...day, tasks: group.tasks, availableMinutes: planned}),
             diagnosticAvailable: false,
-
-            period: null,
-
             recommendations: []
-
         };
 
-        if (!day) {
-
-            return report;
-
-        }
-
-        report.time = getTimeDistribution(day);
-
-        if (
-
-            type === "simulation" ||
-
-            type === "rest"
-
-        ) {
-
-            return report;
-
-        }
-
-        const subject = getSubject(
-
-            day.subjectId,
-
-            day.subjectName
-
-        );
-
         if (!subject) {
-
-            report.subject = {
-
-                id: day.subjectId ?? null,
-
-                name:
-
-                    day.subjectName ||
-
-                    "Disciplina não identificada"
-
-            };
-
+            report.subject = {id: group.id, name: group.name || "Disciplina não identificada"};
             report.subjectAvailable = false;
-
             return report;
-
         }
 
         /*
@@ -1705,9 +1676,6 @@
         };
 
         report.subjectAvailable = true;
-
-        const diagnosticReport =
-            getDiagnosticReport();
 
         const diagnostic = getSubjectDiagnostic(
 
@@ -1753,7 +1721,7 @@
             getMastery(diagnostic);
 
         report.priority =
-            getPriority(diagnostic, subject);
+            getPriority(diagnostic, subject, ranking);
 
         report.topics =
             getPriorityTopics(
@@ -1802,7 +1770,48 @@
             buildRecommendations(report);
 
         return report;
+    }
 
+    function analyze(date = today()) {
+        const state = getState();
+        if (!state) return null;
+
+        const day = getDay(date);
+        const type = getDayType(day);
+        const base = {
+            date, type,
+            generatedAt: new Date().toISOString(),
+            motivation: getMotivationalMessage(date),
+            subject: null,
+            diagnosticAvailable: false,
+            period: null,
+            recommendations: []
+        };
+        if (!day) return base;
+        const time = getTimeDistribution(day);
+        if (type !== "study") return {...base, time};
+
+        const diagnosticReport = getDiagnosticReport();
+        const adaptive = window.DeltaMentorAdaptive;
+        let ranking = [];
+        try {
+            ranking = adaptive?.getPriorities?.() || adaptive?.getRanking?.() || [];
+        } catch (error) {
+            console.warn("Delta Study — Ranking adaptativo:", error);
+        }
+        const subjectReports = subjectGroups(day)
+            .map(group => analyzeSubjectGroup(day, group, diagnosticReport, ranking, base));
+        const first = subjectReports.find(item => item.subjectAvailable) || subjectReports[0];
+        // Mantém os campos legados da primeira disciplina; os detalhes de todas
+        // as matérias aparecem em subjectReports e o tempo geral em time.
+        return {
+            ...base, ...first, time, subjectReports,
+            subjects: subjectReports.map(item => item.subject),
+            subjectIds: subjectReports.map(item => item.subject.id).filter(id => id != null),
+            subjectName: subjectReports.map(item => item.subject.name).join(" • "),
+            subjectAvailable: subjectReports.some(item => item.subjectAvailable),
+            diagnosticAvailable: subjectReports.some(item => item.diagnosticAvailable)
+        };
     }
 
     /* ======================================================
@@ -2557,6 +2566,8 @@
 
                 </p>
 
+                ${report.date !== today() ? `<p class="md-muted">Atividades da data selecionada; indicadores de desempenho do diagnóstico atualmente disponível.</p>` : ""}
+
                 <div class="md-subject">
 
                     ${escapeHTML(report.subject.name)}
@@ -2787,7 +2798,7 @@
 
             <div class="md-panel">
 
-                <h3>Recomendações para hoje</h3>
+                <h3>Recomendações para a data selecionada</h3>
 
                 ${html}
 
@@ -3624,7 +3635,8 @@
 
         try {
 
-            const report = analyze();
+            const selected = document.getElementById("study-selected-date")?.value;
+            const report = analyze(/^\d{4}-\d{2}-\d{2}$/.test(selected || "") ? selected : today());
 
             currentReport = report;
 
@@ -3668,17 +3680,32 @@
 
             }
 
+            const reports = report.subjectReports || [];
+            const multi = reports.length > 1;
             root.innerHTML = `
-
-                ${renderOverview(report)}
-
-                ${renderRecommendations(report)}
-
-                ${renderTopics(report)}
-
-                ${renderTime(report)}
-
-                ${renderSimulations(report)}
+                ${multi ? `
+                    <div class="md-panel">
+                        ${renderHeading()}
+                        <h3>${escapeHTML(report.subjectName)}</h3>
+                        <p class="md-muted">Carga diária: ${formatMinutes(report.time.total)}
+                            · ${report.time.completedTasks}/${report.time.taskCount} tarefas concluídas</p>
+                        ${reports.map(item => `
+                            <div class="md-time-row">
+                                <span>${escapeHTML(item.subject.name)}</span>
+                                <strong>${formatMinutes(item.time.total)} · ${item.time.completedTasks}/${item.time.taskCount} tarefas</strong>
+                            </div>`).join("")}
+                    </div>` : ""}
+                ${reports.map(item => !item.subjectAvailable ? `
+                    <div class="md-panel">
+                        <h3>${escapeHTML(item.subject.name)}</h3>
+                        <p>Não foi possível associar a disciplina. As tarefas foram preservadas.</p>
+                    </div>` : `
+                    ${renderOverview(item)}
+                    ${renderRecommendations(item)}
+                    ${renderTopics(item)}
+                    ${renderTime(item)}
+                    ${renderSimulations(item)}
+                `).join("")}
 
                 ${renderActions()}
 
@@ -3994,6 +4021,8 @@
 
         );
 
+        document.addEventListener("delta:daily-date", scheduleRender);
+
         window.addEventListener(
 
             "focus",
@@ -4022,7 +4051,7 @@
 
         console.info(
 
-            "DELTA STUDY — Mentor diário 1.0 carregado."
+            "DELTA STUDY — Mentor diário 1.1 carregado."
 
         );
 
