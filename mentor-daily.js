@@ -1,10 +1,10 @@
 
 /* ==========================================================
    DELTA STUDY
-   MISSÃO 17.9.8 — MENTOR INTELIGENTE COM MÚLTIPLAS DISCIPLINAS
+   MISSÃO 17.9.9.6 — MENTOR DIÁRIO E LEI SECA
 
    Arquivo: mentor-daily.js
-   Versão: 1.1.0
+   Versão: 1.2.0
 
    Integrações:
    - DeltaStudy
@@ -22,7 +22,7 @@
 
     "use strict";
 
-    const VERSION = "1.1.0";
+    const VERSION = "1.2.0";
     const ROOT_ID = "mentor-daily-root";
     const STYLE_ID = "mentor-daily-styles";
 
@@ -1254,6 +1254,100 @@
        13 — RECOMENDAÇÕES PERSONALIZADAS
        ====================================================== */
 
+    // Apenas leitura do plano existente. Os números são os previstos para
+    // a data escolhida; o catálogo reflete o progresso atual.
+    function getLawPlanMetrics(tasks) {
+        const blocks=array(tasks).filter(task=>task &&
+            taskCategory(task)==="legislation" && !["cancelled","rescheduled"].includes(task.status));
+        const result={blocks:blocks.length,completedBlocks:0,minutes:0,
+            numeric:0,manual:0,reviewNumeric:0,reviewManual:0,
+            complementary:0,emptyBlocks:0};
+        for (const task of blocks) {
+            if (task.completed===true || task.status==="completed") result.completedBlocks++;
+            result.minutes+=Math.max(0,number(task.plannedMinutes??task.minutes));
+            const rows=array(task.articles);
+            if (!rows.length) result.emptyBlocks++;
+            for (const row of rows) {
+                const numeric=Number.isInteger(row.rangeStart) && Number.isInteger(row.rangeEnd) &&
+                    row.rangeStart>0 && row.rangeEnd>=row.rangeStart && row.manual!==true;
+                const count=numeric ? row.rangeEnd-row.rangeStart+1 : 0;
+                if (row.lawPurpose==="review") {
+                    if (numeric) result.reviewNumeric+=count;
+                    else result.reviewManual++;
+                } else {
+                    if (numeric) result.numeric+=count;
+                    else result.manual++;
+                    if (["advance","carryover"].includes(row.lawPurpose)) result.complementary++;
+                }
+            }
+        }
+        return result;
+    }
+
+    function getLawCatalogMetrics(subject, ranking) {
+        const match=array(ranking).find(item=>item?.subjectId!=null &&
+            String(item.subjectId)===String(subject.id));
+        if (match?.law) return match.law;
+        try {
+            return window.DeltaMentorAdaptive?.getLawMetrics?.(subject.id) || null;
+        } catch (error) {
+            console.warn("Delta Study — Indicadores de lei seca indisponíveis:",error);
+            return null;
+        }
+    }
+
+    function lawRecommendation(report) {
+        const p=report.lawPlan;
+        const law=report.law;
+        if (!p?.blocks) return law?.available && law.pendingAssociations ?
+            {type:"info",title:"Lei seca pendente",description:"Existem "+law.pendingAssociations+
+                " vínculos pendentes na disciplina, mas esta data não possui bloco de lei seca. Consulte o planejamento, sem aumentar automaticamente a carga horária."} : null;
+        if (p.completedBlocks===p.blocks) return {type:"success",title:"Bloco de lei seca finalizado",
+            description:"As tarefas de lei seca desta data estão finalizadas. Confira as leituras efetivamente registradas no catálogo se necessário; a conclusão da tarefa não registra os artigos."};
+        const parts=[];
+        if(p.numeric) parts.push(p.numeric+" números de artigos de leitura");
+        if(p.manual) parts.push(p.manual+" referência(s) sem extensão dimensionada");
+        if(p.reviewNumeric) parts.push(p.reviewNumeric+" números de artigos de revisão");
+        if(p.reviewManual) parts.push(p.reviewManual+" revisão(ões) manual(is)");
+        if(!parts.length) return {type:"info",title:"Bloco sem artigos definidos",
+            description:"O plano não apresenta trechos dimensionados nesta data. Consulte Lei seca e, se o dia não possuir registros, redistribua em Configurações. Não é necessário inventar uma leitura."};
+        const extra=p.complementary ? " Há leitura complementar da própria disciplina." : "";
+        const manual=(p.manual||p.reviewManual) ? " Referências não dimensionadas exigem controle manual." : "";
+        const revision=(p.reviewNumeric||p.reviewManual) ? " Revisões não reabrem leituras concluídas." : "";
+        return {type:"gold",title:"Cumprir a lei seca programada",
+            description:"Use os "+formatMinutes(p.minutes)+" reservados para "+parts.join("; ")+
+                "."+extra+manual+revision+" Registre apenas o que efetivamente estudou."};
+    }
+
+    function renderLawOverview(report) {
+        const law=report.law, p=report.lawPlan;
+        if(!law?.available && !p?.blocks) return "";
+        const schedule=p?.blocks ?
+            `<p class="md-muted">Planejamento da data: ${formatMinutes(p.minutes)} ·
+                ${p.completedBlocks}/${p.blocks} bloco(s) finalizado(s).
+                ${p.numeric} números de artigos de leitura · ${p.manual} referência(s) não dimensionada(s).
+                ${p.reviewNumeric||p.reviewManual ? "Revisão: "+p.reviewNumeric+" números de artigos e "+p.reviewManual+" referência(s) manual(is)." : ""}
+                ${p.emptyBlocks ? p.emptyBlocks+" bloco(s) sem trechos definidos." : ""}</p>` :
+            '<p class="md-muted">Sem bloco de lei seca na data selecionada.</p>';
+        return `<div class="md-panel">
+            <h3>Lei seca — diagnóstico e orientação</h3>
+            ${schedule}
+            ${law?.available ? `<div class="md-grid">
+                ${metricCard("Artigos registrados",law.articleCompletion==null?"—":formatPercent(law.articleCompletion),
+                    law.knownArticleRead+"/"+law.knownArticleTotal+" números por associação")}
+                ${metricCard("Vínculos pendentes",law.pendingAssociations,
+                    law.completedAssociations+"/"+law.totalAssociations+" concluídos")}
+                ${metricCard("Leituras anteriores pendentes",law.overdueAssociations,
+                    "Vínculos identificados no planejamento passado",law.overdueAssociations?"warning":"neutral")}
+                ${metricCard("Tempo estimado restante",law.estimatedMinutes==null?"—":formatMinutes(law.estimatedMinutes),
+                    law.rate+" artigos/hora · "+law.manualPending+" vínculo(s) manual(is) fora da estimativa")}
+            </div>
+            <p class="md-muted">Indicadores do catálogo atual, não uma reconstrução da data selecionada.
+                Contagem por associação; intervalos sobrepostos podem se repetir.</p>` :
+            '<p class="md-muted">Indicadores do catálogo indisponíveis ou sem vínculos cadastrados para esta disciplina.</p>'}
+        </div>`;
+    }
+
     function buildRecommendations(data) {
 
         const recommendations = [];
@@ -1505,21 +1599,8 @@
 
         }
 
-        if (time.legislation > 0) {
-
-            recommendations.push({
-
-                type: "gold",
-
-                title: "Consolidar a lei seca",
-
-                description:
-
-                    `Dedique ${formatMinutes(time.legislation)} aos dispositivos legais programados. Observe requisitos, exceções, competências e prazos.`
-
-            });
-
-        }
+        const lawAdvice=lawRecommendation(data);
+        if (lawAdvice) recommendations.push(lawAdvice);
 
         if (time.jurisprudence > 0) {
 
@@ -1627,7 +1708,7 @@
         const groups = new Map();
         for (const task of array(day?.tasks)) {
             if (!task) continue;
-            const id = task.subjectId ?? day.subjectId ?? null;
+            const id = task.subjectId ?? (array(day.subjectIds).length>1 ? null : day.subjectId) ?? null;
             const key = id == null ? "__unassigned__" : String(id);
             const item = groups.get(key) || {
                 subject: getSubject(id, task.subjectName),
@@ -1755,6 +1836,9 @@
             )
 
         };
+
+        report.law = getLawCatalogMetrics(subject,ranking);
+        report.lawPlan = getLawPlanMetrics(group.tasks);
 
         report.target = getQuestionTarget(
 
@@ -3455,6 +3539,8 @@
 
                     </button>
 
+                    ${findPage(["legislation"]) ? `<button type="button" class="md-button"
+                        data-md-action="legislation">Lei seca</button>` : ""}
                     <button
 
                         type="button"
@@ -3701,6 +3787,7 @@
                         <p>Não foi possível associar a disciplina. As tarefas foram preservadas.</p>
                     </div>` : `
                     ${renderOverview(item)}
+                    ${renderLawOverview(item)}
                     ${renderRecommendations(item)}
                     ${renderTopics(item)}
                     ${renderTime(item)}
@@ -3893,6 +3980,10 @@
 
                 break;
 
+            case "legislation":
+                navigate(["legislation"]);
+                break;
+
             case "jurisprudence":
 
                 navigate(["jurisprudence"]);
@@ -4051,7 +4142,7 @@
 
         console.info(
 
-            "DELTA STUDY — Mentor diário 1.1 carregado."
+            "DELTA STUDY — Mentor diário 1.2 carregado."
 
         );
 
