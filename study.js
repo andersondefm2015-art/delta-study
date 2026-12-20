@@ -3,6 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
+   Missão 17.9.7.2 — registro por disciplina e tarefa
 ===================================================== */
 
 "use strict";
@@ -64,7 +65,7 @@ const DeltaDailyStudy = (() => {
                 !log.taskId &&
                 (
                     task.type === "simulation" ||
-                    log.subjectId === day.subjectId
+                    log.subjectId === (task.subjectId ?? day.subjectId)
                 )
             )
             .reduce(
@@ -102,7 +103,7 @@ const DeltaDailyStudy = (() => {
 
             date: day.date,
 
-            subjectId: day.subjectId,
+            subjectId: task.subjectId ?? day.subjectId,
 
             type: task.type,
 
@@ -1293,11 +1294,7 @@ const DeltaDailyStudy = (() => {
 
             day
 
-                ? day.subjectId
-
-                    ? DS.subjectName(day.subjectId)
-
-                    : day.subjectName
+                ? (DP.daySubjectLabel ? DP.daySubjectLabel(day) : day.subjectName)
 
                 : "Nenhuma disciplina programada"
 
@@ -1482,7 +1479,7 @@ const DeltaDailyStudy = (() => {
                     if ($("question-subject")) {
 
                         $("question-subject").value =
-                            getDay()?.subjectId || "";
+                            task.subjectId ?? getDay()?.subjectId ?? "";
 
                     }
 
@@ -1657,7 +1654,7 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.1 carregado."
+            "DELTA STUDY — study.js 1.2 carregado."
 
         );
     }
