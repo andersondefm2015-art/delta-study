@@ -1,7 +1,7 @@
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
-   Missão 17.9.9.4 — distribuição dos artigos de lei seca
+   Missão 17.9.9.5.1 — preenchimento inteligente da lei seca
    planner.js
 ===================================================== */
 
@@ -604,19 +604,25 @@ const DeltaPlanner = (() => {
     const lawSubjectId = (day,task) => task.subjectId ??
         (Array.isArray(day.subjectIds) && day.subjectIds.length > 1 ? null : day.subjectId);
 
+    // Os assuntos da doutrina não são substituídos pelos temas de avanço.
     function lawTaskContexts(day, task) {
         const subjectId = lawSubjectId(day,task);
-        const topics = [...(task.topics || []), ...(task.articles || []).map(row => row.title)].filter(Boolean);
+        const topics = (task.topics || []).filter(Boolean);
         const keys = new Set(topics.map(lawTopic));
         const contexts = (day.tasks || []).filter(other =>
             other.type === "theory" && String(lawSubjectId(day,other)) === String(subjectId))
             .flatMap(other => other.contents || [])
             .filter(content => !keys.size || keys.has(lawTopic(content.title)));
-        (task.articles || []).forEach(row =>
-            (row.contentIds || []).forEach(id => contexts.push({contentId:id,title:row.title})));
         topics.forEach(title => {
             if (!contexts.some(content => lawTopic(content.title) === lawTopic(title))) contexts.push({title});
         });
+        // Planos legados sem assuntos: recuperar apenas a referência existente.
+        if (!contexts.length && task.lawAllocationVersion !== 2) {
+            (task.articles || []).forEach(row => {
+                (row.contentIds || []).forEach(id => contexts.push({contentId:id,title:row.title}));
+                if (row.title && !row.contentIds?.length) contexts.push({title:row.title});
+            });
+        }
         return contexts;
     }
 
@@ -628,45 +634,69 @@ const DeltaPlanner = (() => {
         const associations = new Map((s.legislation || [])
             .filter(item => String(item.subjectId) === subject)
             .map(item => [String(item.id),item]));
+        const catalogContents = (s.contents || []).filter(item=>String(item.subjectId)===subject)
+            .sort((a,b)=>Number(a.order || 0)-Number(b.order || 0));
+        const catalog = api.getAssociationsForContents(subjectId,catalogContents,s);
         const candidates = new Map();
+        const purposes = new Map();
         const inline = new Map();
         const reserved = new Map();
         const reservedManual = new Set();
         const reservedInline = new Set();
-        const addId = id => {
-            const item = associations.get(String(id));
-            if (item && item.completed !== true && !candidates.has(String(id))) candidates.set(String(id),item);
+        const reviewed = new Map();
+        const reviewedManual = new Set();
+        const addId = (id,purpose) => {
+            const key = String(id);
+            const item = associations.get(key);
+            if (item && item.completed !== true && !candidates.has(key)) {
+                candidates.set(key,item);
+                purposes.set(key,purpose);
+            }
         };
-        const addRows = (rows, includeInline = false) => rows.forEach(row => {
-            if (row.associationIds?.length) row.associationIds.forEach(addId);
+        const addRows = (rows, purpose, includeInline = false) => rows.forEach(row => {
+            if (row.lawPurpose === "review") return;
+            if (row.associationIds?.length) row.associationIds.forEach(id=>addId(id,purpose));
             else if (includeInline && row.articles) inline.set(readingKey(row),row);
         });
+        // 1. Conteúdo do dia; 2. fila de estudos anteriores; 3. catálogo da disciplina.
+        addRows(currentRows,"current",true);
         const today = DS.today();
-        // Anteriores: filas de conteúdos que entraram no planejamento, ainda que
-        // não tenham coubido no bloco de lei seca. Não reservamos tempo passado.
         const referenced = [...plan].sort((a,b)=>a.date.localeCompare(b.date));
         for (const day of referenced) {
             for (const task of day.tasks || []) {
                 if (task.type !== "law" || !lawTaskActive(task) ||
                     String(lawSubjectId(day,task)) !== subject) continue;
                 if (day.date < date) {
-                    (task.lawCandidates || []).forEach(addId);
-                    addRows(task.articles || []);
-                    // Compatibilidade: recuperar vínculos dos planos antigos.
-                    if (task.lawPlanVersion !== 1) {
-                        api.getAssociationsForContents(subjectId,lawTaskContexts(day,task),s)
-                            .forEach(item => addId(item.id));
-                    }
+                    (task.lawCandidates || []).forEach(id=>addId(id,"carryover"));
+                    addRows(task.articles || [],"carryover");
+                    api.getAssociationsForContents(subjectId,lawTaskContexts(day,task),s)
+                        .forEach(item => addId(item.id,"carryover"));
                 }
-                if (day.date < today || task.completed === true || task.lawStudyRecorded === true ||
-                    Number(task.actualMinutes || 0) > 0 || task.status === "partial") continue;
-                // Uma parte prevista em outra sessão futura não deve ser repetida.
-                (task.articles || []).forEach(row => {
-                    if (!row.associationIds?.length) {
-                        if (task.lawPlanVersion === 1) reservedInline.add(readingKey(row));
-                        return;
+                if (task.lawPlanVersion !== 1) continue;
+                const activeReservation = day.date >= today && task.completed !== true &&
+                    task.lawStudyRecorded !== true && Number(task.actualMinutes || 0) <= 0 &&
+                    task.status !== "partial" && task.status !== "in-progress";
+                // Revisões não reabrem o catálogo. Não repetir a mesma passagem
+                // no horizonte, incluindo revisões recentes efetivamente concluídas.
+                const recentReview = day.date <= today && task.completed === true &&
+                    daysBetween(day.date,today) < HORIZON;
+                for (const row of task.articles || []) {
+                    if (row.lawPurpose === "review") {
+                        if (activeReservation || recentReview) {
+                            const key = readingKey(row);
+                            if (row.manual) reviewedManual.add(key);
+                            else if (Number.isInteger(row.rangeStart) && Number.isInteger(row.rangeEnd)) {
+                                if (!reviewed.has(key)) reviewed.set(key,[]);
+                                reviewed.get(key).push({start:row.rangeStart,end:row.rangeEnd});
+                            }
+                        }
+                        continue;
                     }
-                    if (task.lawPlanVersion !== 1) return;
+                    if (!activeReservation) continue;
+                    if (!row.associationIds?.length) {
+                        reservedInline.add(readingKey(row));
+                        continue;
+                    }
                     row.associationIds.forEach(id => {
                         const item = associations.get(String(id));
                         if (!item || readingKey(item) !== readingKey(row)) return;
@@ -676,16 +706,20 @@ const DeltaPlanner = (() => {
                             reserved.get(key).push({start:row.rangeStart,end:row.rangeEnd});
                         } else if (row.manual === true) reservedManual.add(key);
                     });
-                });
+                }
             }
         }
-        // Prioriza também leituras iniciadas manualmente no catálogo.
+        // Conteúdos efetivamente iniciados ou concluídos, inclusive fora do plano.
+        api.getAssociationsForContents(subjectId,catalogContents.filter(content=>
+            content.completed === true || (Number(content.startPage)>0 &&
+                Number(content.lastPage)>=Number(content.startPage))),s)
+            .forEach(item=>addId(item.id,"carryover"));
         associations.forEach(item => {
             const progress = api.getArticleProgress(item);
-            if (progress && progress.read > 0 && progress.remaining > 0) addId(item.id);
+            if (progress && progress.read > 0 && progress.remaining > 0) addId(item.id,"carryover");
         });
-        addRows(currentRows,true);
         const lawCandidates = [...candidates.values()].map(item => item.id);
+        catalog.forEach(item=>addId(item.id,"advance"));
         const rate = api.getReadingRate(s);
         let capacity = Math.max(0,Math.floor(Number(minutes)*rate/60));
         const articles = [];
@@ -706,16 +740,23 @@ const DeltaPlanner = (() => {
             contentIds:[...new Set(ids.map(id=>associations.get(id).contentId).filter(Boolean))],
             ...extra
         });
-        // Agrupa passagens idênticas quando os vínculos têm o mesmo trecho
-        // faltante. O orçamento é consumido uma vez; o registro é individual.
+        // Uma referência manual explícita do conteúdo do dia tem precedência
+        // quando não existe um vínculo pendente desse conteúdo.
+        const unknown = [...inline.values()].find(row=>!reservedInline.has(readingKey(row)));
+        if (unknown && ![...pending.keys()].some(id=>purposes.get(id)==="current")) {
+            articles.push({...unknown,sourceArticles:unknown.articles,manual:true,lawPurpose:"current"});
+        }
+        // Vínculos de uma mesma referência são agrupados; uma passagem é
+        // contabilizada uma vez, com registro individual para cada vínculo.
         for (const [id,gaps] of pending) {
-            if (!pending.has(id)) continue;
+            if (articles.some(row=>row.manual) || !pending.has(id)) continue;
             const item = associations.get(id);
+            const lawPurpose=purposes.get(id);
             if (gaps === null) {
                 if (articles.length) break;
                 const group = [...pending].filter(([key,other]) =>
                     other === null && readingKey(associations.get(key)) === readingKey(item)).map(([key])=>key);
-                articles.push(makeRow(item,group,{manual:true}));
+                articles.push(makeRow(item,group,{manual:true,lawPurpose}));
                 break;
             }
             if (capacity <= 0) break;
@@ -727,11 +768,10 @@ const DeltaPlanner = (() => {
                     other.some(part=>part.start<=gap.start && part.end>=end)).map(([key])=>key);
                 articles.push(makeRow(item,group,{
                     articles:api.formatArticleRange(gap.start,end),
-                    rangeStart:gap.start,rangeEnd:end
+                    rangeStart:gap.start,rangeEnd:end,lawPurpose
                 }));
                 capacity -= end-gap.start+1;
                 group.forEach(key => {
-                    // Atualiza pendência local dos outros vínculos da mesma passagem.
                     const rest = pending.get(key).flatMap(part => {
                         if (part.end<gap.start || part.start>end) return [part];
                         return [...(part.start<gap.start ? [{start:part.start,end:gap.start-1}] : []),
@@ -741,19 +781,45 @@ const DeltaPlanner = (() => {
                 });
             }
         }
-        // Leitura que não tem associação individual: não inferir seu progresso
-        // e não misturar com artigos de quantidade conhecida.
-        if (!articles.length && !pending.size) {
-            const unknown = [...inline.values()].find(row=>!reservedInline.has(readingKey(row)));
-            if (unknown) articles.push({...unknown,sourceArticles:unknown.articles,manual:true});
+        // 4. Revisão só quando todas as associações conhecidas da disciplina
+        // estão realmente concluídas (não basta terem sido agendadas).
+        const allCompleted = associations.size>0 && [...associations.values()].every(item=>item.completed===true);
+        if (!articles.length && allCompleted && !unknown) {
+            for (const item of catalog) {
+                const key = readingKey(item);
+                const progress = api.getArticleProgress(item);
+                if (!progress) {
+                    if (reviewedManual.has(key)) continue;
+                    if (articles.length) break;
+                    articles.push({...makeRow(item,[String(item.id)],{manual:true,lawPurpose:"review"})});
+                    reviewedManual.add(key);
+                    break;
+                }
+                if (capacity<=0) break;
+                for (const gap of api.subtractRanges(progress,reviewed.get(key)||[])) {
+                    if (capacity<=0) break;
+                    const end=Math.min(gap.end,gap.start+capacity-1);
+                    articles.push(makeRow(item,[String(item.id)],{
+                        articles:api.formatArticleRange(gap.start,end),
+                        rangeStart:gap.start,rangeEnd:end,lawPurpose:"review"
+                    }));
+                    capacity-=end-gap.start+1;
+                    if (!reviewed.has(key)) reviewed.set(key,[]);
+                    reviewed.get(key).push({start:gap.start,end});
+                }
+            }
         }
         const reason = articles.length ?
-            (articles.some(row=>row.manual) ? "Leitura manual: a extensão não pode ser estimada com segurança." :
+            (articles.every(row=>row.lawPurpose==="review") ? "Revisar legislação já concluída da disciplina." :
+                articles.some(row=>row.lawPurpose==="advance" || row.lawPurpose==="carryover")
+                    ? "Lei seca complementar: avançar nas leituras pendentes da disciplina." :
+                articles.some(row=>row.manual) ? "Leitura manual: a extensão não pode ser estimada com segurança." :
                 "Ler os trechos de lei seca distribuídos conforme o tempo disponível.") :
-            capacity <= 0 && pending.size ? "Tempo insuficiente para um artigo pela velocidade configurada." :
-            lawCandidates.length ? "Leituras pendentes já distribuídas nas próximas sessões." :
-            "Sem leitura pendente vinculada aos assuntos programados.";
-        return {articles,lawCandidates,lawPlanVersion:1,lawReadingRate:rate,description:reason};
+            capacity <= 0 && (pending.size || allCompleted) ? "Tempo insuficiente para um artigo pela velocidade configurada." :
+            allCompleted ? "Legislação concluída; revisões já distribuídas ou realizadas recentemente." :
+            candidates.size ? "Leituras pendentes já distribuídas nas sessões programadas." :
+            "Sem legislação pendente cadastrada para esta disciplina.";
+        return {articles,lawCandidates,lawPlanVersion:1,lawAllocationVersion:2,lawReadingRate:rate,description:reason};
     }
 
     // Atualiza exclusivamente as tarefas de lei seca ainda não iniciadas.
@@ -771,10 +837,8 @@ const DeltaPlanner = (() => {
                 if (task.type !== "law" || !lawTaskActive(task) || !lawSubjectId(day,task)) return task;
                 const subjectId = lawSubjectId(day,task);
                 const current = selectLegislation(subjectId,lawTaskContexts(day,task));
-                // Não perder a fila existente ao ajustar a velocidade.
-                if (task.lawCandidates?.length) current.push({associationIds:task.lawCandidates});
                 (task.articles || []).forEach(row => {
-                    if (!row.associationIds?.length && row.articles && row.law) {
+                    if (!row.associationIds?.length && row.articles && row.law && row.lawPurpose !== "review") {
                         current.push({...row,articles:row.sourceArticles || row.articles});
                     }
                 });
@@ -1423,7 +1487,10 @@ const DeltaPlanner = (() => {
                             ${escape(item.law)}
 
                             — ${escape(item.articles)}
-
+                            ${item.lawPurpose ? `<small> — ${escape({
+                                current:"Conteúdo do dia",carryover:"Pendência anterior",
+                                advance:"Avanço na disciplina",review:"Revisão"
+                            }[item.lawPurpose] || "")}${item.title ? " · "+escape(item.title) : ""}</small>` : ""}
                         </li>
 
                     `).join("")}
@@ -2228,7 +2295,7 @@ const DeltaPlanner = (() => {
 
     return {
 
-        version: "1.4.0",
+        version: "1.5.0",
         daySubjectIds,
         daySubjectLabel,
         taskSubjectId,
