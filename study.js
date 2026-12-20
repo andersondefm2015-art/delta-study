@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.9.4 — leitura por trechos
+   Missão 17.9.9.5.1 — lei seca complementar e revisão
 ===================================================== */
 
 "use strict";
@@ -828,13 +828,20 @@ const DeltaDailyStudy = (() => {
                     rows.reduce((sum,row)=>sum+Math.max(0,Number(row.rangeEnd)-Number(row.rangeStart)+1 || 0),0)+" números de artigos previstos."}
                 </small></p>
                 <small>Inclua as subdivisões e os artigos com letras dentro do trecho, quando existirem.</small>` : ""}
-            <p><small>As leituras atualizam o catálogo de Lei Seca.
-                A conclusão da tarefa e o tempo de estudo continuam independentes.</small></p>
+            <p><small>${rows.every(row=>row.lawPurpose==="review")
+                ? "Revisão de leitura concluída: registre o tempo e finalize a tarefa normalmente. O catálogo não será alterado."
+                : "As leituras atualizam o catálogo de Lei Seca. A conclusão da tarefa e o tempo de estudo continuam independentes."}</small></p>
             ${rows.map(row => {
                 const links = api?.getReadingLinks?.({...row.associations[0],...row});
                 return `<div class="content-card" style="margin-top:10px">
                     <strong>${esc(row.law || "Legislação")}</strong>
                     <p>${esc(row.articles)}</p>
+                    ${row.lawPurpose ? `<p><small>${esc({
+                        current:"Conteúdo do dia",
+                        carryover:"Pendência de estudos anteriores",
+                        advance:"Avanço na legislação da disciplina",
+                        review:"Revisão de legislação concluída"
+                    }[row.lawPurpose] || "")}${row.title ? " — "+esc(row.title) : ""}</small></p>` : ""}
                     ${row.supplemental ? '<small>Vínculo disponível após o planejamento (complementar).</small>' : ""}
                     ${links ? `<div class="card-actions">
                         <a class="primary-button"
@@ -846,8 +853,10 @@ const DeltaDailyStudy = (() => {
                     </div>${links.articleUrl ? `<small>O navegador tenta localizar ${esc(links.firstArticle)}. Se necessário, use Ctrl + F.</small>` : ""}` :
                     '<small>Fonte oficial não identificada no catálogo.</small>'}
                     ${row.manual ? "<p><small>Leitura manual: extensão não estimada. Conclua somente quando ler toda a referência.</small></p>" : ""}
-                    ${row.associations.map(item=>renderLawProgress(row,item,future)).join("")}
-                    ${row.associations.length ? "" : "<small>Esta leitura não possui associação individual identificada no catálogo.</small>"}
+                    ${row.lawPurpose === "review" ?
+                        "<small>Não altera o progresso do catálogo. Utilize a conclusão manual da tarefa.</small>" :
+                        row.associations.map(item=>renderLawProgress(row,item,future)).join("")}
+                    ${row.associations.length || row.lawPurpose === "review" ? "" : "<small>Esta leitura não possui associação individual identificada no catálogo.</small>"}
                 </div>`;
             }).join("")}
         </div>`;
@@ -884,7 +893,7 @@ const DeltaDailyStudy = (() => {
         const start = control.dataset.lawStart == null ? null : Number(control.dataset.lawStart);
         const end = control.dataset.lawEnd == null ? null : Number(control.dataset.lawEnd);
         const row = getLawReadings(day,task).find(row =>
-            row.associations.some(item=>String(item.id) === String(id)) &&
+            row.lawPurpose !== "review" && row.associations.some(item=>String(item.id) === String(id)) &&
             (start === null ? !api.getSegmentProgress?.(
                 row.associations.find(item=>String(item.id) === String(id)),row.rangeStart,row.rangeEnd) :
                 row.rangeStart === start && row.rangeEnd === end));
@@ -1997,7 +2006,7 @@ const DeltaDailyStudy = (() => {
 
     return {
 
-        version: "1.5.0",
+        version: "1.6.0",
 
         init,
 
