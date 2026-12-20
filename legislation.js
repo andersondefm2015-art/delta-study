@@ -1,7 +1,7 @@
 
 /* =====================================================
    DELTA STUDY 1.0
-   MISSÃO 10 — LEI SECA INTELIGENTE
+   MISSÃO 17.9.9.2 — LEI SECA INTELIGENTE / VÍNCULOS POR CONTEÚDO
 ===================================================== */
 
 (() => {
@@ -407,6 +407,136 @@
        CADASTRO DE ASSOCIAÇÕES
     ================================================= */
 
+    // Índice de vínculos: identificadores têm precedência sobre títulos.
+    // Títulos antigos só recuperam vínculos quando são únicos na disciplina.
+    const keyId = value => String(value ?? "").trim();
+    const topicKey = value => norm(value)
+        .replace(/\s+/g, " ")
+        .replace(/^(\d+)\.\s*/, "$1.")
+        .trim();
+    const scopedKey = (subjectId, title) =>
+        JSON.stringify([keyId(subjectId), topicKey(title)]);
+
+    function buildAssociationIndex(s) {
+        const catalog = Array.isArray(s.contents) ? s.contents : [];
+        const registered = Array.isArray(s.legislation) ? s.legislation : [];
+        const byId = new Map();
+        const byTopic = new Map();
+        const byContent = new Map();
+        const unresolved = [];
+        catalog.forEach(content => {
+            const id = keyId(content.id);
+            if (!id) return;
+            if (!byId.has(id)) byId.set(id, []);
+            byId.get(id).push(content);
+            if (!topicKey(content.title)) return;
+            const key = scopedKey(content.subjectId, content.title);
+            if (!byTopic.has(key)) byTopic.set(key, []);
+            byTopic.get(key).push(content);
+        });
+        registered.forEach(item => {
+            const id = keyId(item.contentId);
+            const subjectId = keyId(item.subjectId);
+            let content;
+            const exact = byId.get(id);
+            if (id && exact) {
+                // Nunca usamos o título para contornar um ID existente
+                // incorreto ou ambíguo, mesmo que o outro título seja igual.
+                if (exact.length === 1 &&
+                    keyId(exact[0].subjectId) === subjectId) content = exact[0];
+            } else if (subjectId && topicKey(item.topic)) {
+                const legacy = byTopic.get(scopedKey(subjectId, item.topic));
+                if (legacy?.length === 1) content = legacy[0];
+            }
+            if (!content) {
+                unresolved.push(item);
+                return;
+            }
+            const resolvedId = keyId(content.id);
+            if (!byContent.has(resolvedId)) byContent.set(resolvedId, []);
+            byContent.get(resolvedId).push(item);
+        });
+        return {byId, byTopic, byContent, unresolved};
+    }
+
+    function getAssociationsForContents(subjectId, contents, s = state()) {
+        const index = buildAssociationIndex(s);
+        const selected = new Set();
+        const subject = keyId(subjectId);
+        if (!subject) return [];
+        (Array.isArray(contents) ? contents : []).forEach(content => {
+            const id = keyId(content.contentId ?? content.id);
+            if (id) {
+                const exact = index.byId.get(id);
+                if (exact?.length === 1 &&
+                    keyId(exact[0].subjectId) === subject) selected.add(id);
+                return;
+            }
+            const legacy = index.byTopic.get(scopedKey(subject, content.title));
+            if (legacy?.length === 1) selected.add(keyId(legacy[0].id));
+        });
+        return [...selected].flatMap(id =>
+            (index.byContent.get(id) || []).map(item => ({
+                ...item, resolvedContentId: id
+            }))
+        );
+    }
+
+    function eligibleSubject(subject) {
+        return subject && subject.hasLegislation !== false &&
+            !["portugues", "lingua portuguesa", "jurisprudencia"]
+                .includes(norm(subject.name));
+    }
+
+    function getCoverage(s = state()) {
+        const index = buildAssociationIndex(s);
+        return {
+            subjects: s.subjects.filter(eligibleSubject).map(subject => {
+                const contents = s.contents.filter(content =>
+                    keyId(content.subjectId) === keyId(subject.id));
+                const missing = contents.filter(content =>
+                    !(index.byContent.get(keyId(content.id)) || []).length);
+                return {
+                    subjectId: subject.id,
+                    subject: subject.name,
+                    total: contents.length,
+                    linked: contents.length - missing.length,
+                    missing
+                };
+            }),
+            unresolved: index.unresolved.length
+        };
+    }
+
+    function renderCoverage() {
+        const report = getCoverage();
+        const total = report.subjects.reduce((sum, row) => sum + row.total, 0);
+        const linked = report.subjects.reduce((sum, row) => sum + row.linked, 0);
+        return `
+            <div class="panel">
+                <h2>Cobertura por conteúdo</h2>
+                <p>${linked} de ${total} conteúdos com pelo menos uma associação cadastrada.</p>
+                <small>Conteúdos sem vínculo podem ser teóricos ou exigir associação manual.
+                Nenhuma associação é removida automaticamente.</small>
+                ${report.unresolved ? `<p>${report.unresolved} vínculo(s) antigo(s) sem conteúdo identificável.
+                Os registros foram preservados.</p>` : ""}
+                ${report.subjects.filter(row => row.total).map(row => `
+                    <details class="content-card mt-10">
+                        <summary>${esc(row.subject)} — ${row.linked}/${row.total} vinculados</summary>
+                        ${row.missing.length ? `
+                            <ul>
+                                ${row.missing.map(content => `
+                                    <li style="margin:8px 0">
+                                        ${esc(content.title)}
+                                        <button type="button" class="secondary-button"
+                                            data-law-link-content="${esc(content.id)}">Vincular</button>
+                                    </li>`).join("")}
+                            </ul>` : "<p>Todos os conteúdos estão vinculados.</p>"}
+                    </details>`).join("")}
+            </div>
+        `;
+    }
+
     function addAssociation(content, lawKey, articles) {
 
         const law = laws[lawKey];
@@ -415,11 +545,11 @@
 
         const s = state();
 
-        const exists = s.legislation.some(item =>
-            item.subjectId === content.subjectId &&
-            item.topic === content.title &&
-            item.law === law.name &&
-            item.articles === articles
+        const exists = getAssociationsForContents(
+            content.subjectId, [content], s
+        ).some(item =>
+            (item.lawKey === lawKey || norm(item.law) === norm(law.name)) &&
+            norm(item.articles) === norm(articles)
         );
 
         if (exists) return false;
@@ -492,6 +622,7 @@
             ) return;
 
             const title = norm(content.title);
+            const subtitle = norm(content.subtitle);
 
             const material = s.materials.find(
                 item => item.id === content.materialId
@@ -508,7 +639,14 @@
 
                 if (
                     norm(subject.name) === norm(subjectName) &&
-                    title.includes(norm(keyword))
+                    (
+                        title.includes(norm(keyword)) ||
+                        // Reutiliza a regra já cadastrada para PNMA quando
+                        // a lei é nomeada explicitamente no subtítulo.
+                        (lawKey === "PNMA" &&
+                         norm(keyword) === "politica nacional do meio ambiente" &&
+                         subtitle.includes(norm(keyword)))
+                    )
                 ) {
 
                     if (
@@ -996,6 +1134,8 @@
 
             </div>
 
+            ${renderCoverage()}
+
             <div class="panel">
 
                 <h2>Vincular legislação manualmente</h2>
@@ -1125,6 +1265,19 @@
 
         `;
 
+        root.querySelectorAll("[data-law-link-content]").forEach(button => {
+            button.addEventListener("click", () => {
+                const content = state().contents.find(item =>
+                    keyId(item.id) === button.dataset.lawLinkContent);
+                if (!content) return;
+                $("law-subject").value = content.subjectId;
+                renderContentOptions(content.subjectId);
+                $("law-content").value = content.id;
+                $("law-select").focus();
+                $("law-form").scrollIntoView({block: "start", behavior: "smooth"});
+            });
+        });
+
         $("law-filter-subject").value = previousSubject;
         $("law-filter-status").value = previousStatus;
         $("law-search").value = previousSearch;
@@ -1208,6 +1361,9 @@
     }
 
     window.DeltaLegislation = {
+        version: "1.1.0",
+        getAssociationsForContents,
+        getCoverage,
 
         init,
 
