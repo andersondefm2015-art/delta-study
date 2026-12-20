@@ -1,8 +1,8 @@
-
 /* =====================================================
    DELTA STUDY 1.0
    Inteligência aplicada à aprovação
    Núcleo principal da plataforma
+   Missão 17.9.7 — carga horária configurável
 ===================================================== */
 
 "use strict";
@@ -687,6 +687,9 @@ const DeltaStudy = (() => {
 
         DAYS.forEach(day => {
 
+            $(day).min = "0";
+            $(day).max = "24";
+            $(day).step = "any";
             $(day).value =
                 settings.availability[day];
 
@@ -742,9 +745,11 @@ const DeltaStudy = (() => {
 
                 for (const day of DAYS) {
 
-                    const hours = Number($(day).value);
+                    const rawHours = $(day).value.trim();
+                    const hours = Number(rawHours);
 
                     if (
+                        rawHours === "" ||
                         !Number.isFinite(hours) ||
                         hours < 0 ||
                         hours > 24
@@ -752,17 +757,6 @@ const DeltaStudy = (() => {
 
                         notify(
                             "Informe uma carga horária válida.",
-                            "error"
-                        );
-
-                        return;
-
-                    }
-
-                    if (hours > 0 && hours < 2) {
-
-                        notify(
-                            "Dias de estudo precisam de pelo menos 2 horas para as metas fixas.",
                             "error"
                         );
 
@@ -797,10 +791,6 @@ const DeltaStudy = (() => {
                     availability,
 
                     subjectsPerDay: 1,
-
-                    jurisprudenceMinutes: 60,
-
-                    questionsMinutes: 60,
 
                     simulationInterval: Math.max(
                         1,
