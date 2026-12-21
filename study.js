@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.17 — abertura dos PDFs programados na Missão do dia
+   Missão 17.9.20 — abertura dos PDFs e continuação da doutrina
 ===================================================== */
 
 "use strict";
@@ -676,7 +676,7 @@ const DeltaDailyStudy = (() => {
         const pdf = plannedPDF(task, content);
         const materialName = pdf.material?.title || pdf.material?.filename;
         return `
-            ${materialName ? `<p class="text-muted">Material: ${esc(materialName)}</p>` : ""}
+            ${materialName ? `<p class="text-muted">Material: ${esc(materialName)}${pdf.material?.privatePdf?.filename ? " · " + esc(pdf.material.privatePdf.filename) : ""}</p>` : ""}
             <div class="card-actions">
                 <button type="button" class="secondary-button"
                     data-study-action="open-pdf" data-pdf-index="${index}"
@@ -709,7 +709,7 @@ const DeltaDailyStudy = (() => {
         return library.openPDF(pdf.material.id, pdf.start);
     }
 
-    function renderReadingFields(task) {
+    function renderReadingFields(task, future = false) {
 
         if (
             task.type !== "theory" ||
@@ -761,6 +761,7 @@ const DeltaDailyStudy = (() => {
                         min="${Number(content.startPage) - 1}"
                         max="${Number(content.endPage)}"
                         step="1"
+                        ${future ? "disabled" : ""}
                         value="${esc(lastPage)}">
 
                     <small>
@@ -1261,11 +1262,11 @@ const DeltaDailyStudy = (() => {
 
                 </div>
 
+                ${renderReadingFields(task, future)}
+
                 <fieldset
                     ${future ? "disabled" : ""}
                     style="border:0;padding:0;margin:0;">
-
-                    ${renderReadingFields(task)}
 
                     ${renderArticles(day, task, lawRows)}
 
@@ -1974,12 +1975,13 @@ const DeltaDailyStudy = (() => {
                     return;
                 }
 
-                if (currentDate() > DS.today()) return;
-
+                // A consulta ao PDF é somente leitura, inclusive em dias futuros.
                 if (action === "open-pdf") {
                     openPlannedPDF(task, button.dataset.pdfIndex);
                     return;
                 }
+
+                if (currentDate() > DS.today()) return;
 
                 if (action === "toggle") {
 
@@ -2134,14 +2136,14 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.7.0 carregado."
+            "DELTA STUDY — study.js 1.7.1 carregado."
 
         );
     }
 
     return {
 
-        version: "1.7.0",
+        version: "1.7.1",
 
         init,
 
@@ -2185,5 +2187,5 @@ if (document.readyState === "complete") {
 }
 
 /* =====================================================
-   FIM DO STUDY.JS — VERSÃO 1.7.0
+   FIM DO STUDY.JS — VERSÃO 1.7.1
 ===================================================== */
