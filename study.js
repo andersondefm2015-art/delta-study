@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.16 — identificação da disciplina em cada tarefa
+   Missão 17.9.17 — abertura dos PDFs programados na Missão do dia
 ===================================================== */
 
 "use strict";
@@ -628,6 +628,87 @@ const DeltaDailyStudy = (() => {
        CAMPOS DE LEITURA
     ================================================= */
 
+    // Resolve o material pelo ID gravado no planejamento. Planos antigos
+    // podem recuperar o ID pelo conteúdo do catálogo, jamais pelo título.
+    // A abertura é exclusivamente de leitura e não registra progresso.
+    function plannedPDF(task, content) {
+        const present = value => value != null && String(value).trim() !== "";
+        const same = (a, b) => String(a) === String(b);
+        const error = (reason, material = null) => ({ reason, material });
+        const catalog = present(content?.contentId)
+            ? (state().contents || []).filter(item => same(item.id, content.contentId))
+            : [];
+        if (catalog.length > 1) return error("Conteúdo com vínculo ambíguo.");
+        const registered = catalog[0];
+        const snapshotId = content?.materialId;
+        const catalogId = registered?.materialId;
+
+        if (present(snapshotId) && present(catalogId) && !same(snapshotId, catalogId)) {
+            return error("O vínculo deste conteúdo mudou. Confira o material cadastrado.");
+        }
+        const materialId = present(snapshotId) ? snapshotId : catalogId;
+        if (!present(materialId)) return error("Material não identificado no planejamento.");
+        const matches = (state().materials || []).filter(item => same(item.id, materialId));
+        if (matches.length !== 1) return error("Material não encontrado ou com vínculo ambíguo.");
+        const material = matches[0];
+
+        for (const id of [task?.subjectId, registered?.subjectId]) {
+            if (present(id) && present(material.subjectId) && !same(id, material.subjectId)) {
+                return error("O material não corresponde à disciplina vinculada.", material);
+            }
+        }
+
+        const start = Number(content?.startPage);
+        const end = Number(content?.endPage);
+        const total = Number(material.totalPages);
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 ||
+            end < start || (Number.isInteger(total) && total > 0 && end > total)) {
+            return error("Confira o intervalo de páginas programado.", material);
+        }
+        if (!material.privatePdf?.ownerId || !material.privatePdf?.storagePath) {
+            return error("PDF não vinculado. Vincule o arquivo em Materiais de estudo.", material);
+        }
+
+        return { material, start, end, reason: null };
+    }
+
+    function renderPlannedPDF(task, content, index) {
+        const pdf = plannedPDF(task, content);
+        const materialName = pdf.material?.title || pdf.material?.filename;
+        return `
+            ${materialName ? `<p class="text-muted">Material: ${esc(materialName)}</p>` : ""}
+            <div class="card-actions">
+                <button type="button" class="secondary-button"
+                    data-study-action="open-pdf" data-pdf-index="${index}"
+                    ${pdf.reason ? "disabled" : ""}>
+                    Estudar — páginas ${esc(content.startPage)} a ${esc(content.endPage)}
+                </button>
+            </div>
+            ${pdf.reason ? `<small>${esc(pdf.reason)}</small>` : ""}
+        `;
+    }
+
+    function openPlannedPDF(task, rawIndex) {
+        if (task?.type !== "theory" || !/^\d+$/.test(String(rawIndex ?? ""))) return false;
+        const content = task.contents?.[Number(rawIndex)];
+        if (!content) return false;
+        const pdf = plannedPDF(task, content);
+        if (pdf.reason) {
+            DS.notify(pdf.reason, "error");
+            return false;
+        }
+
+        const library = window.DeltaPDFLibrary;
+        if (typeof library?.openPDF !== "function") {
+            DS.notify("Biblioteca privada de PDFs indisponível. Atualize a página.", "error");
+            return false;
+        }
+
+        // openPDF abre a nova aba imediatamente e valida a sessão e o dono,
+        // usando a URL assinada; não chamar openContent (início do capítulo).
+        return library.openPDF(pdf.material.id, pdf.start);
+    }
+
     function renderReadingFields(task) {
 
         if (
@@ -667,6 +748,8 @@ const DeltaDailyStudy = (() => {
                         a
                         ${esc(content.endPage)}
                     </p>
+
+                    ${renderPlannedPDF(task, content, index)}
 
                     <label>
                         Última página efetivamente lida
@@ -1893,6 +1976,11 @@ const DeltaDailyStudy = (() => {
 
                 if (currentDate() > DS.today()) return;
 
+                if (action === "open-pdf") {
+                    openPlannedPDF(task, button.dataset.pdfIndex);
+                    return;
+                }
+
                 if (action === "toggle") {
 
                     completeFromCard(
@@ -2046,14 +2134,14 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.6.1 carregado."
+            "DELTA STUDY — study.js 1.7.0 carregado."
 
         );
     }
 
     return {
 
-        version: "1.6.1",
+        version: "1.7.0",
 
         init,
 
@@ -2097,5 +2185,5 @@ if (document.readyState === "complete") {
 }
 
 /* =====================================================
-   FIM DO STUDY.JS — VERSÃO 1.6.1
+   FIM DO STUDY.JS — VERSÃO 1.7.0
 ===================================================== */
