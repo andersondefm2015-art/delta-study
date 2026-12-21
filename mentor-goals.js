@@ -1,11 +1,11 @@
 
 /* ==========================================================
    DELTA STUDY
-   MISSÃO 17.5.4
+   MISSÃO 17.9.19 — METAS INDIVIDUAIS OPCIONAIS
    PROJEÇÃO DE DESEMPENHO E METAS INTELIGENTES
 
    Arquivo: mentor-goals.js
-   Versão: 1.1.0
+   Versão: 1.2.0
 
    Módulo independente.
    Preserva todos os módulos e o histórico de estudos.
@@ -14,7 +14,7 @@
 (function () {
     "use strict";
 
-    const VERSION = "1.1.0";
+    const VERSION = "1.2.0";
     const ROOT = "mentor-goals-root";
     const STYLE = "mentor-goals-style";
 
@@ -384,16 +384,30 @@
         };
     }
 
+    // Ausência de meta individual não implica herdar a meta geral.
+    // null representa uma disciplina sem meta de aproveitamento.
+    function normalizeSubjectGoal(value) {
+        if (
+            (typeof value !== "number" &&
+                typeof value !== "string") ||
+            (typeof value === "string" && value.trim() === "")
+        ) {
+            return null;
+        }
+
+        const target = Number(value);
+        return Number.isFinite(target) && target >= 1 && target <= 100
+            ? target
+            : null;
+    }
+
     function getSubjectGoal(subjectId) {
         const goals = getGoals();
+        const id = String(subjectId);
 
-        return clamp(
-            num(
-                goals.subjectGoals[String(subjectId)],
-                goals.accuracy
-            ),
-            1, 100
-        );
+        return Object.prototype.hasOwnProperty.call(goals.subjectGoals, id)
+            ? normalizeSubjectGoal(goals.subjectGoals[id])
+            : null;
     }
 
     async function saveGoals(values) {
@@ -413,17 +427,13 @@
 
         Object.entries(values.subjectGoals || {})
             .forEach(([id, value]) => {
+                const goal = normalizeSubjectGoal(value);
                 if (
-                    value !== "" &&
-                    value !== null &&
-                    value !== undefined &&
+                    goal !== null &&
                     !["__proto__", "constructor", "prototype"]
                         .includes(id)
                 ) {
-                    subjectGoals[id] = clamp(
-                        num(value, 85),
-                        1, 100
-                    );
+                    subjectGoals[id] = goal;
                 }
             });
 
@@ -606,18 +616,21 @@
             );
 
             const target = getSubjectGoal(subject.id);
+            const hasGoal = target !== null;
 
             const sufficient =
                 stats.answered >= MIN_QUESTIONS;
 
-            const difference = stats.accuracy === null
+            const difference = !hasGoal || stats.accuracy === null
                 ? null
                 : target - stats.accuracy;
 
-            let status = "Amostra insuficiente";
+            let status = hasGoal
+                ? "Amostra insuficiente"
+                : "Sem meta definida";
             let color = "neutral";
 
-            if (sufficient) {
+            if (hasGoal && sufficient) {
                 if (stats.accuracy >= target) {
                     status = "Meta atingida";
                     color = "success";
@@ -636,6 +649,7 @@
                 subjectId: subject.id,
                 name: subjectName(subject),
                 target,
+                hasGoal,
                 sufficient,
                 difference,
                 status,
@@ -1261,7 +1275,11 @@
         performance,
         contents
     ) {
-        const evaluated = performance.filter(
+        const targeted = performance.filter(
+            item => item.hasGoal
+        );
+
+        const evaluated = targeted.filter(
             item => item.sufficient
         );
 
@@ -1291,7 +1309,7 @@
 
                 value:
                     evaluated.length > 0 &&
-                    evaluated.length === performance.length
+                    evaluated.length === targeted.length
                         ? ratio(
                             reached.length,
                             evaluated.length
@@ -1324,7 +1342,7 @@
             score,
             components,
             evaluatedSubjects: evaluated.length,
-            totalSubjects: performance.length,
+            totalSubjects: targeted.length,
             reachedSubjects: reached.length,
 
             partial:
@@ -1344,7 +1362,7 @@
         const alerts = [];
 
         const insufficient = data.subjects.filter(
-            item => !item.sufficient
+            item => item.hasGoal && !item.sufficient
         );
 
         if (insufficient.length) {
@@ -1353,7 +1371,7 @@
                 title: "Amplie a base de avaliação",
 
                 text:
-                    `${insufficient.length} disciplina(s) ` +
+                    `${insufficient.length} disciplina(s) com meta ` +
                     "ainda possuem menos de 20 questões " +
                     "respondidas nos últimos 30 dias."
             });
@@ -1361,6 +1379,7 @@
 
         const below = data.subjects
             .filter(item =>
+                item.hasGoal &&
                 item.sufficient &&
                 item.accuracy < item.target
             )
@@ -2494,8 +2513,9 @@
             `
                 <p>
                     Resultados dos últimos 30 dias.
-                    A classificação exige pelo menos
-                    20 questões respondidas por disciplina.
+                    Apenas disciplinas com meta definida são classificadas,
+                    com pelo menos 20 questões respondidas por disciplina.
+                    O histórico das disciplinas sem meta continua visível.
                 </p>
 
                 ${data.subjects.length
@@ -2510,8 +2530,9 @@
 
                                 <span class="mg-${item.color}">
                                     ${pct(item.accuracy)}
-                                    /
-                                    ${pct(item.target)}
+                                    ${item.hasGoal
+                                        ? " / " + pct(item.target)
+                                        : ""}
                                 </span>
 
                             </div>
@@ -2536,6 +2557,7 @@
                             </div>
 
                             ${
+                                item.hasGoal &&
                                 item.sufficient &&
                                 item.difference > 0
                                     ? `
@@ -2835,9 +2857,10 @@
                     ),
 
                     card(
-                        "Disciplinas avaliadas",
-                        `${p.evaluatedSubjects} / ` +
-                        `${p.totalSubjects}`
+                        "Disciplinas com meta avaliadas",
+                        p.totalSubjects > 0
+                            ? `${p.evaluatedSubjects} / ${p.totalSubjects}`
+                            : "Sem metas individuais"
                     ),
 
                     card(
@@ -2893,8 +2916,9 @@
                     <p>
                         As metas por disciplina somente
                         integram o indicador quando todas
-                        as disciplinas ativas possuem
-                        amostra suficiente.
+                        as disciplinas ativas com meta definida possuem
+                        amostra suficiente. Sem metas individuais,
+                        esse componente não entra no cálculo.
                     </p>
 
                     <p>
@@ -2966,11 +2990,12 @@
 
                     <hr>
 
-                    <h4>Metas individuais por disciplina</h4>
+                    <h4>Metas individuais por disciplina — aproveitamento (%)</h4>
 
                     <p>
-                        Deixe o campo vazio para utilizar
-                        automaticamente a meta geral.
+                        Deixe em branco as disciplinas sem meta individual.
+                        Elas não entram na avaliação de metas por disciplina,
+                        mas os registros de estudo e questões são preservados.
                     </p>
 
                     <div class="mg-form-grid">
@@ -2988,11 +3013,9 @@
                                     min="1"
                                     max="100"
                                     step="1"
-                                    placeholder="${g.accuracy}%"
+                                    placeholder="Sem meta"
                                     value="${esc(
-                                        g.subjectGoals[
-                                            String(subject.id)
-                                        ] ?? ""
+                                        getSubjectGoal(subject.id) ?? ""
                                     )}"
                                 >
 
@@ -3207,6 +3230,7 @@
             if (action === "reset-goals") {
                 const confirmed = window.confirm(
                     "Restaurar as metas padrão? " +
+                    "As metas individuais ficarão em branco. " +
                     "O histórico de estudos será preservado."
                 );
 
