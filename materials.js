@@ -1,11 +1,11 @@
 /* =====================================================
    DELTA STUDY 1.2
-   MISSÃO 17.9.5.4
+   MISSÃO 17.9.17
    BIBLIOTECA E CADASTRO DE MATERIAIS
 
    - Cadastro manual independente
    - Biblioteca organizada
-   - Conteúdos recolhíveis
+   - Catálogo completo em consulta opcional; estudo pela Missão do dia
    - Preservação dos registros existentes
 ===================================================== */
 
@@ -13,7 +13,7 @@
 
     "use strict";
 
-    const VERSION = "1.2.0";
+    const VERSION = "1.3.0";
 
     let DS;
     let initialized = false;
@@ -273,27 +273,6 @@
         style.textContent = `
 
             .delta-material-title { flex: 1; min-width: 0; }
-            .delta-material-toggle {
-                display: flex; align-items: center; gap: 12px;
-                text-align: left; color: inherit; font: inherit;
-                background: transparent; border: 0; padding: 4px 0;
-                cursor: pointer; max-width: 100%;
-            }
-            .delta-material-toggle:focus-visible {
-                outline: 2px solid #d8b66a; outline-offset: 4px;
-            }
-            .delta-material-chevron {
-                display: inline-block; width: 10px; height: 10px;
-                flex-shrink: 0; border-right: 2px solid #d8b66a;
-                border-bottom: 2px solid #d8b66a;
-                transform: rotate(45deg); margin: 0 4px 4px;
-            }
-            .delta-material-toggle[aria-expanded="true"] .delta-material-chevron {
-                transform: rotate(225deg); margin-bottom: 0;
-            }
-            .delta-material-details > summary[hidden],
-            .delta-material-details:not([open]) { display: none !important; }
-
             .delta-material-details {
                 margin-top: 20px;
                 border: 1px solid #344052;
@@ -546,8 +525,8 @@
                 <h2>Minha biblioteca</h2>
 
                 <p>
-                    Consulte seus materiais, acompanhe
-                    seu progresso e acesse seus conteúdos.
+                    Gerencie seus materiais e acompanhe seu progresso.
+                    Os conteúdos programados e a leitura dos PDFs ficam na Missão do dia.
                 </p>
 
                 <label for="material-search">
@@ -757,15 +736,7 @@
 
                     <div class="section-header">
 
-                        <h3 class="delta-material-title">
-                            <button type="button" class="delta-material-toggle"
-                                aria-expanded="${isOpen}"
-                                aria-controls="${panelId}"
-                                data-material-toggle="${esc(material.id)}">
-                                <span>${esc(material.title)}</span>
-                                <span class="delta-material-chevron" aria-hidden="true"></span>
-                            </button>
-                        </h3>
+                        <h3 class="delta-material-title">${esc(material.title)}</h3>
 
                         <span class="badge">
 
@@ -871,7 +842,7 @@
                         data-material-details="${esc(material.id)}"
                         ${isOpen ? "open" : ""}>
 
-                        <summary hidden aria-hidden="true"></summary>
+                        <summary>Consultar catálogo completo (${contents.length})</summary>
 
                         <div class="delta-material-details-body">
 
@@ -968,21 +939,14 @@
 
         });
 
-        /* Controle no título; mantém details e cartões originais. */
-        container.querySelectorAll("[data-material-toggle]").forEach(button => {
-            const details = $(button.getAttribute("aria-controls"));
-            if (!details) return;
-            const id = button.dataset.materialToggle;
-            function sync() {
-                button.setAttribute("aria-expanded", String(details.open));
+        // Consulta opcional, recolhida por padrão. Mantém o controle
+        // manual dos conteúdos para estudo fora da missão e gestão do catálogo.
+        container.querySelectorAll("[data-material-details]").forEach(details => {
+            const id = details.dataset.materialDetails;
+            details.addEventListener("toggle", () => {
                 if (details.open) expandedMaterials.add(id);
                 else expandedMaterials.delete(id);
-            }
-            button.addEventListener("click", () => {
-                details.open = !details.open;
-                sync();
             });
-            details.addEventListener("toggle", sync);
         });
 
     }
