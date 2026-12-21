@@ -2,7 +2,7 @@
    DELTA STUDY 1.0
    Inteligência aplicada à aprovação
    Núcleo principal da plataforma
-   Missão 17.9.7.2 — carga horária na metodologia de estudo
+   Missão 17.9.14 — vínculo explícito de questões ao catálogo
 ===================================================== */
 
 "use strict";
@@ -1325,6 +1325,8 @@ const DeltaStudy = (() => {
 
         }
 
+        refreshQuestionContent();
+
     }
 
     /* =================================================
@@ -1439,7 +1441,165 @@ const DeltaStudy = (() => {
        REGISTRO DE QUESTÕES
     ================================================= */
 
+    /* =================================================
+       MISSÃO 17.9.14 — VÍNCULO EXPLÍCITO AO CATÁLOGO
+       Mantém o registro original de questões e de tempo.
+    ================================================= */
+
+    const QUESTION_CONTENT_VERSION = "1.0.0";
+    const QUESTION_MIXED = "Assuntos variados";
+    let questionContentSubject = "", questionContentSignature = "", questionContentChoice = "";
+
+    function getQuestionContentOptions(subjectId) {
+        if (!state || !subjectId || !state.subjects.some(x => String(x.id) === String(subjectId))) return [];
+        const all = Array.isArray(state.contents) ? state.contents : [];
+        const counts = new Map();
+        for (const c of all) {
+            const id = String(c?.id ?? "").trim();
+            if (id) counts.set(id, (counts.get(id) || 0) + 1);
+        }
+        return all.filter(c => c && String(c.subjectId) === String(subjectId) &&
+            String(c.id ?? "").trim() && counts.get(String(c.id).trim()) === 1 &&
+            typeof c.title === "string" && c.title.trim())
+            .map(c => {
+                const materials = state.materials.filter(m => m && String(m.id) === String(c.materialId));
+                const m = materials.length === 1 ? materials[0] : null;
+                const a = Number(c.startPage), b = Number(c.endPage);
+                const pages = Number.isInteger(a) && a > 0 && Number.isInteger(b) && b >= a ? `p. ${a}–${b}` : "";
+                return {id: String(c.id).trim(), title: c.title.trim(), materialId: String(c.materialId ?? ""),
+                    material: String(m?.filename ?? m?.name ?? m?.title ?? "Material não identificado"),
+                    pages, order: Number.isFinite(Number(c.order)) ? Number(c.order) : (Number.isFinite(a) ? a : 0)};
+            }).sort((a,b) => a.material.localeCompare(b.material,"pt-BR") || a.order-b.order || a.title.localeCompare(b.title,"pt-BR") || a.id.localeCompare(b.id));
+    }
+
+    function questionOption(value, label) {
+        const option = document.createElement("option");
+        option.value = value; option.textContent = label;
+        return option;
+    }
+
+    function questionTopicKey(value) {
+        return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+    }
+
+    function applyQuestionContent(options, clearManual = false) {
+        const select = $("question-content"), topic = $("question-topic");
+        if (!select || !topic) return;
+        const choice = select.value;
+        const content = options.find(x => choice === "content:" + x.id);
+
+        if (content) {
+            topic.value = content.title;
+            topic.readOnly = true;
+        } else if (choice === "mixed") {
+            topic.value = QUESTION_MIXED;
+            topic.readOnly = true;
+        } else {
+            if (clearManual) topic.value = "";
+            topic.readOnly = false;
+        }
+        topic.placeholder = choice === "manual" ? "Digite o assunto estudado" : "Selecione um conteúdo ou a opção de assunto";
+        questionContentChoice = choice;
+    }
+
+    function refreshQuestionContent({reset = false, prefill = false} = {}) {
+        const subject = $("question-subject"), select = $("question-content"), topic = $("question-topic");
+        if (!subject || !select || !topic || !state) return;
+        const sid = subject.value, changed = sid !== questionContentSubject;
+        const options = getQuestionContentOptions(sid), typed = topic.value;
+        const previous = changed || reset ? "" : select.value;
+        const signature = JSON.stringify([sid, options]);
+        if (questionContentSignature !== signature) {
+            select.replaceChildren(questionOption("", sid ? "Selecione o conteúdo ou o tipo de assunto" : "Selecione a disciplina primeiro"));
+            if (sid) {
+                select.append(questionOption("mixed", QUESTION_MIXED), questionOption("manual", "Outro assunto (digitar)"));
+                const groups = new Map();
+                for (const c of options) {
+                    const groupKey = JSON.stringify([c.materialId, c.material]);
+                    if (!groups.has(groupKey)) {
+                        const g = document.createElement("optgroup"); g.label = c.material;
+                        groups.set(groupKey, g); select.appendChild(g);
+                    }
+                    const duplicates = options.filter(x => x.materialId === c.materialId && x.title === c.title && x.pages === c.pages).length;
+                    const suffix = duplicates > 1 ? " · ID: " + c.id : "";
+                    groups.get(groupKey).appendChild(questionOption("content:" + c.id, c.title + (c.pages ? " · " + c.pages : "") + suffix));
+                }
+            }
+            questionContentSignature = signature;
+        }
+        questionContentSubject = sid;
+        select.disabled = !sid;
+        select.value = previous;
+        if (reset || changed && !prefill) topic.value = "";
+        if (prefill && sid && typed.trim()) {
+            // A Missão do dia preenche os campos depois de navegar.
+            // Só pré-seleciona um título integral inequívoco; vários temas exigem escolha.
+            const choice = options.find(x => "content:" + x.id === select.value);
+            const currentConsistent = choice ? typed === choice.title :
+                select.value === "mixed" ? typed === QUESTION_MIXED : false;
+            if (!currentConsistent) {
+                const matches = options.filter(x => questionTopicKey(x.title) === questionTopicKey(typed));
+                select.value = matches.length === 1 ? "content:" + matches[0].id : "";
+                topic.value = typed;
+            }
+        }
+        applyQuestionContent(options);
+        const help = $("question-content-help");
+        if (help) help.textContent = sid && !options.length ?
+            "Nenhum conteúdo cadastrado nesta disciplina. Use Assuntos variados ou Outro assunto." :
+            "Selecione um conteúdo do PDF. Para uma bateria de vários temas, escolha Assuntos variados.";
+    }
+
+    function initQuestionContent() {
+        const form = $("questions-form"), subject = $("question-subject"), topic = $("question-topic");
+        if (!form || !subject || !topic || $("question-content")) return;
+        const topicLabel = form.querySelector('label[for="question-topic"]');
+        if (!topicLabel) return;
+        const label = document.createElement("label");
+        label.htmlFor = "question-content"; label.textContent = "Conteúdo do catálogo";
+        const select = document.createElement("select");
+        select.id = "question-content"; select.required = true;
+        const help = document.createElement("p");
+        help.id = "question-content-help"; help.style.cssText = "font-size:.82rem;line-height:1.45;margin:4px 0 12px;color:var(--muted,#95aac1)";
+        select.setAttribute("aria-describedby", help.id);
+        topicLabel.before(label, select, help);
+        subject.addEventListener("change", () => refreshQuestionContent({reset: true}));
+        select.addEventListener("change", () => {
+            const clear = select.value === "manual" && (questionContentChoice === "mixed" || questionContentChoice.startsWith("content:"));
+            applyQuestionContent(getQuestionContentOptions(subject.value), clear);
+        });
+        form.addEventListener("reset", () => queueMicrotask(() => refreshQuestionContent({reset: true})));
+        document.addEventListener("delta:page", event => {
+            if (event.detail?.page !== "questions") return;
+            const priorSubject = subject.value, priorTopic = topic.value;
+            queueMicrotask(() => refreshQuestionContent({prefill: subject.value !== priorSubject || topic.value !== priorTopic}));
+        });
+        refreshQuestionContent();
+    }
+
+    function getQuestionLink(subjectId, topicText) {
+        const select = $("question-content");
+        // Sem a nova interface, manter o fluxo anterior sem gravar vínculo fictício.
+        if (!select) return {scope: "manual", contentId: null, topic: String(topicText ?? "").trim()};
+        if (questionContentSubject !== String(subjectId)) return null;
+        const choice = select.value;
+        if (choice === "mixed") return {scope: "mixed", contentId: null, topic: QUESTION_MIXED};
+        if (choice === "manual") return {scope: "manual", contentId: null, topic: String(topicText ?? "").trim()};
+        const matched = getQuestionContentOptions(subjectId).find(c => "content:" + c.id === choice);
+        return matched ? {scope: "catalog", contentId: matched.id, topic: matched.title} : null;
+    }
+
+    function questionLinkDescription(item) {
+        if (item.contentScope === "mixed") return "Bateria de assuntos variados";
+        if (item.contentScope === "catalog") return getQuestionContentOptions(item.subjectId).some(c => c.id === String(item.contentId)) ?
+            "Vínculo direto com o catálogo" : "Conteúdo vinculado não localizado no catálogo atual";
+        if (item.contentScope === "manual") return "Assunto informado manualmente";
+        return "";
+    }
+
     function initQuestions() {
+
+        initQuestionContent();
 
         bind(
             "questions-form",
@@ -1466,8 +1626,12 @@ const DeltaStudy = (() => {
                 const date =
                     $("question-date").value;
 
-                const topic =
-                    $("question-topic").value.trim();
+                const link = getQuestionLink(subjectId, $("question-topic").value);
+                const topic = link?.topic ?? "";
+                if (!link) {
+                    notify("Selecione um conteúdo válido da disciplina ou a opção Assuntos variados.", "error");
+                    return;
+                }
 
                 if (
 
@@ -1506,6 +1670,9 @@ const DeltaStudy = (() => {
 
                     topic,
 
+                    contentScope: link.scope,
+                    ...(link.contentId ? {contentId: link.contentId} : {}),
+
                     bank: $("question-bank").value.trim(),
 
                     correct,
@@ -1518,9 +1685,10 @@ const DeltaStudy = (() => {
 
                 });
 
+                const logId = uid();
                 state.studyLogs.push({
 
-                    id: uid(),
+                    id: logId,
 
                     sourceId: id,
 
@@ -1532,6 +1700,9 @@ const DeltaStudy = (() => {
 
                     title: topic,
 
+                    contentScope: link.scope,
+                    ...(link.contentId ? {contentId: link.contentId} : {}),
+
                     minutes
 
                 });
@@ -1541,7 +1712,12 @@ const DeltaStudy = (() => {
                     event.target.reset();
 
                     $("question-date").value = today();
+                    refreshQuestionContent({reset: true});
 
+                } else {
+                    // O armazenamento recusou a nova gravação; desfaz somente este registro em memória.
+                    state.questions = state.questions.filter(item => item.id !== id);
+                    state.studyLogs = state.studyLogs.filter(item => item.id !== logId);
                 }
 
             }
@@ -1683,6 +1859,8 @@ const DeltaStudy = (() => {
                             ${formatDate(item.date)} |
                             ${escapeHTML(item.topic)}
                         </p>
+
+                        ${questionLinkDescription(item) ? `<p><small>${escapeHTML(questionLinkDescription(item))}</small></p>` : ""}
 
                         <p>
                             Banca:
@@ -3168,6 +3346,9 @@ const DeltaStudy = (() => {
         init,
 
         getState: () => state,
+
+        questionContentVersion: QUESTION_CONTENT_VERSION,
+        getQuestionContentOptions,
 
         saveState,
 
