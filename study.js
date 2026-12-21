@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.9.5.1 — lei seca complementar e revisão
+   Missão 17.9.16 — identificação da disciplina em cada tarefa
 ===================================================== */
 
 "use strict";
@@ -39,6 +39,42 @@ const DeltaDailyStudy = (() => {
 
     function taskSubjectId(day, task) {
         return task?.subjectId ?? day?.subjectId ?? null;
+    }
+
+    // Rótulo de exibição: usa o vínculo cadastrado, sem modificar o planejamento.
+    // Nos dias antigos com várias disciplinas, não atribui a tarefa à primeira.
+    function taskSubjectLabel(day, task) {
+        const hasId = id => id != null && String(id).trim() !== "";
+        const labelFor = id => state().subjects.find(
+            subject => String(subject.id) === String(id)
+        )?.name;
+        const snapshot = String(task?.subjectName ?? "").trim();
+
+        if (hasId(task?.subjectId)) {
+            return labelFor(task.subjectId) || snapshot || "Não identificada";
+        }
+
+        if (snapshot) return snapshot;
+        if (day?.type === "simulation" && task?.type === "simulation") {
+            return "Simulado geral";
+        }
+
+        const ids = new Set([
+            day?.subjectId,
+            ...(Array.isArray(day?.subjectIds) ? day.subjectIds : []),
+            ...(Array.isArray(day?.subjectAllocations)
+                ? day.subjectAllocations.map(item => item?.subjectId) : []),
+            ...(Array.isArray(day?.tasks) ? day.tasks.map(item => item?.subjectId) : [])
+        ].filter(hasId).map(String));
+
+        if (ids.size === 1) {
+            const id = [...ids][0];
+            return labelFor(id) || (
+                String(day?.subjectId) === id && day?.subjectName
+                    ? day.subjectName : "Não identificada"
+            );
+        }
+        return "Não identificada";
     }
 
     function daySubjects(day) {
@@ -1016,6 +1052,12 @@ const DeltaDailyStudy = (() => {
     function renderTask(day, task) {
 
         const future = day.date > DS.today();
+        const subjectLabel = taskSubjectLabel(day, task);
+        const subjectPrefix = subjectLabel + " — ";
+        const taskTitle = String(task.title ?? "");
+        const displayTitle = subjectLabel !== "Não identificada" &&
+            taskTitle.startsWith(subjectPrefix)
+            ? taskTitle.slice(subjectPrefix.length) : taskTitle;
         const lawRows = task.type === "law" ? getLawReadings(day, task) : null;
         const description = task.type === "law" &&
             !task.articles?.length && lawRows?.some(row => row.supplemental)
@@ -1039,7 +1081,7 @@ const DeltaDailyStudy = (() => {
 
                 <div class="task-header">
 
-                    <h3>${esc(task.title)}</h3>
+                    <h3>${esc(displayTitle)}</h3>
 
                     <span class="task-duration">
 
@@ -1050,6 +1092,11 @@ const DeltaDailyStudy = (() => {
                     </span>
 
                 </div>
+
+                <p style="margin:4px 0 10px;font-size:1rem;color:inherit;">
+                    <strong>${day.type === "simulation" && task.type === "simulation"
+                        ? "Abrangência" : "Disciplina"}: ${esc(subjectLabel)}</strong>
+                </p>
 
                 <span class="status-badge
                     ${statusClass(task)}">
@@ -1999,14 +2046,14 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.5 carregado."
+            "DELTA STUDY — study.js 1.6.1 carregado."
 
         );
     }
 
     return {
 
-        version: "1.6.0",
+        version: "1.6.1",
 
         init,
 
@@ -2050,5 +2097,5 @@ if (document.readyState === "complete") {
 }
 
 /* =====================================================
-   FIM DO STUDY.JS — VERSÃO 1.5
+   FIM DO STUDY.JS — VERSÃO 1.6.1
 ===================================================== */
