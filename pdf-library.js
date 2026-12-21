@@ -2,14 +2,14 @@
 /* =====================================================
    DELTA STUDY
    BIBLIOTECA INTELIGENTE DE PDFs
-   Missão 17.8.6.1
-   Versão 1.0.0
+   Missão 17.9.18 — catálogo somente para consulta
+   Versão 1.1.0
 ===================================================== */
 
 (() => {
     'use strict';
 
-    const VERSION = '1.0.0';
+    const VERSION = '1.1.0';
 
     let DS;
     let initialized = false;
@@ -74,32 +74,6 @@
             .ds-pdf-pending {
                 color: #d8b66a;
                 font-size: 13px;
-            }
-
-            .ds-pdf-completion {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                margin-top: 14px;
-                color: #36b584;
-                cursor: pointer;
-                font-weight: 600;
-            }
-
-            .ds-pdf-completion input {
-                appearance: auto !important;
-                -webkit-appearance: checkbox !important;
-                position: static !important;
-                display: inline-block !important;
-                opacity: 1 !important;
-                visibility: visible !important;
-                pointer-events: auto !important;
-                width: 21px !important;
-                height: 21px !important;
-                min-width: 21px !important;
-                margin: 0 !important;
-                accent-color: #36b584;
-                cursor: pointer;
             }
 
             .ds-pdf-filename {
@@ -797,115 +771,6 @@
     }
 
     /* =================================================
-       8. CONTROLES DOS TÓPICOS
-    ================================================= */
-
-    function createContentControls(content, material) {
-
-        const root = element(
-            'div',
-            'ds-pdf-content-controls'
-        );
-
-        root.dataset.dsPdfContent = content.id;
-
-        const actions = element(
-            'div',
-            'ds-pdf-actions'
-        );
-
-        const read = button(
-
-            'Estudar — páginas ' +
-            content.startPage +
-            ' a ' +
-            content.endPage,
-
-            'secondary-button',
-
-            () => openContent(content.id)
-        );
-
-        read.disabled = !material.privatePdf?.storagePath;
-
-        actions.appendChild(read);
-
-        root.appendChild(actions);
-
-        if (read.disabled) {
-
-            root.appendChild(
-                element(
-                    'small',
-                    'ds-pdf-pending',
-                    'Anexe o PDF ao material principal.'
-                )
-            );
-        }
-
-        const label = element(
-            'label',
-            'ds-pdf-completion'
-        );
-
-        const checkbox = document.createElement('input');
-
-        checkbox.type = 'checkbox';
-
-        checkbox.checked = content.completed === true;
-
-        checkbox.disabled =
-            content.completed === true &&
-            !content.pdfManualCompletion;
-
-        const caption = element(
-
-            'span',
-
-            '',
-
-            content.completed
-
-                ? 'Conteúdo concluído'
-
-                : 'Marcar conteúdo como concluído'
-        );
-
-        checkbox.addEventListener('change', () => {
-
-            const result = setContentCompleted(
-                content.id,
-                checkbox.checked
-            );
-
-            if (!result) {
-
-                checkbox.checked =
-                    contentById(content.id)?.completed === true;
-            }
-
-            refresh();
-        });
-
-        label.append(checkbox, caption);
-
-        root.appendChild(label);
-
-        if (checkbox.disabled) {
-
-            root.appendChild(
-                element(
-                    'small',
-                    'ds-pdf-filename',
-                    'Conclusão registrada por outro módulo.'
-                )
-            );
-        }
-
-        return root;
-    }
-
-    /* =================================================
        9. INTEGRAÇÃO COM OS CARTÕES EXISTENTES
     ================================================= */
 
@@ -964,9 +829,11 @@
                 card.querySelectorAll('.content-card')
                     .forEach(contentCard => {
 
-                        if (contentCard.querySelector(
-                            '[data-ds-pdf-content]'
-                        )) return;
+                        // Catálogo somente para consulta: não injeta ações
+                        // de estudo ou conclusão. Remove controles antigos
+                        // que porventura ainda estejam presentes no DOM.
+                        contentCard.querySelectorAll('[data-ds-pdf-content]')
+                            .forEach(controls => controls.remove());
 
                         const title = contentCard
                             .querySelector('strong')
@@ -995,20 +862,11 @@
                          * houver identificação ambígua.
                          */
 
-                        if (matches.length !== 1) return;
-
-                        const content = matches[0];
-
+                        // Preserva o destaque de conclusão já registrado.
+                        // Não altera nenhum dado ou registro de progresso.
                         contentCard.classList.toggle(
                             'ds-pdf-completed-card',
-                            content.completed === true
-                        );
-
-                        contentCard.appendChild(
-                            createContentControls(
-                                content,
-                                material
-                            )
+                            matches.length === 1 && matches[0].completed === true
                         );
                     });
             });
@@ -1100,6 +958,7 @@
 
         openContent,
 
+        // API legada preservada; não há mais controle no catálogo.
         setContentCompleted
 
     };
@@ -1113,5 +972,5 @@
 })();
 
 /* =====================================================
-   FIM — PDF LIBRARY 1.0.0
+   FIM — PDF LIBRARY 1.1.0
 ===================================================== */
