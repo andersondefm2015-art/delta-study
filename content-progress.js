@@ -1,13 +1,30 @@
-/* DELTA STUDY — MISSÃO 17.9.13 — Painel integrado por conteúdo v1.0.0.
+/* DELTA STUDY — MISSÃO 17.9.13.1 — Painel integrado por conteúdo v1.0.1.
    Consulta os registros existentes. Não grava, não recalcula tarefas, não altera prioridades do planejador. */
 (() => {
   "use strict";
-  const VERSION="1.0.0", MIN_SAMPLE=20, LOW_ACCURACY=60;
+  const VERSION="1.0.1", MIN_SAMPLE=20, LOW_ACCURACY=60;
   const DS=()=>window.DeltaStudy, L=()=>window.DeltaLegislation, LR=()=>window.DeltaLawReviews, S=()=>DS()?.getState?.();
   const arr=x=>Array.isArray(x)?x:[], $=id=>document.getElementById(id), key=x=>String(x??"").trim();
   const esc=x=>String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const norm=x=>key(x).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
   const topical=x=>norm(x).replace(/^(?:\d+(?:\.\d+)*|[a-z])[.)]\s*/,"").replace(/[.:;]$/g,"").trim();
+  // Equivalências verificadas no catálogo original, sempre restritas à disciplina.
+  // Nunca usar aproximação por trecho ou inferir um vínculo de conteúdo genérico.
+  const VERIFIED_ALIASES=Object.freeze([
+    ["Direito Penal","direito penal no tempo","Aplicação da Lei Penal no tempo"],
+    ["Direito Penal","lei penal no tempo","Aplicação da Lei Penal no tempo"],
+    ["Direito Administrativo","controle da administração","Controle da Administração Pública"]
+  ]);
+  function smartReviewSource(s){
+    const base=s.smartQuestionReviews;
+    // Estrutura atual do smart-reviews.js: smartQuestionReviews.entries.
+    if(Array.isArray(base?.entries))return {path:"smartQuestionReviews.entries",records:base.entries};
+    if(base?.entries&&typeof base.entries==="object")return {path:"smartQuestionReviews.entries",records:Object.values(base.entries)};
+    // Compatibilidade de leitura apenas. Não duplicar quando a fonte principal existe.
+    if(Array.isArray(s.smartReviews))return {path:"smartReviews",records:s.smartReviews};
+    if(Array.isArray(s.smartReviews?.items))return {path:"smartReviews.items",records:s.smartReviews.items};
+    return null;
+  }
   const dateOK=x=>/^\d{4}-\d{2}-\d{2}$/.test(x||"")&&!Number.isNaN(Date.parse(x+"T12:00:00Z"))&&new Date(x+"T12:00:00Z").toISOString().slice(0,10)===x;
   const integer=x=>typeof x!=="boolean"&&x!==null&&x!==undefined&&key(x)!==""&&Number.isSafeInteger(Number(x))&&Number(x)>=0?Number(x):null;
   const amount=x=>integer(x)??0, percent=(n,d)=>d>0?100*n/d:null, pct=x=>x===null?"—":x.toLocaleString("pt-BR",{maximumFractionDigits:1})+"%";
@@ -40,7 +57,7 @@
   function getReport(s=S(),today=DS()?.today?.()){
     if(!s||!dateOK(today))return null;
     const audit={duplicateContents:0,unassignedLaw:0,unassignedQuestions:0,unassignedQuestionRecords:0,unassignedJurisBlocks:0,unassignedJurisMinutes:0,
-      unassignedLawReviews:0,unassignedOtherReviews:0,unknownReviewRecords:0};
+      unassignedLawReviews:0,unassignedQuestionReviews:0,unassignedOtherReviews:0,unknownReviewRecords:0,unassignedQuestionTopics:[],unassignedQuestionReviewTopics:[]};
     const subjects=arr(s.subjects).filter(x=>key(x?.id)),subjectById=new Map(),subjectByName=new Map();
     for(const sub of subjects){append(subjectById,key(sub.id),sub);append(subjectByName,norm(sub.name),sub)}
     const catalog=arr(s.contents).filter(c=>key(c?.id)),byId=new Map(),titleMap=new Map(),aliasMap=new Map(),rows=new Map(),materialMap=new Map();
@@ -59,17 +76,33 @@
       const aliases=new Set([...names(c.subtitle),...names(c.subtopics)].map(topical).filter(t=>t&&t!==title));
       for(const alias of aliases)append(aliasMap,scoped(sid,alias),cid);
     }
+    // Inclui somente equivalências de título que sejam únicas no catálogo atual.
+    const verifiedMap=new Map();
+    for(const [discipline,alias,title] of VERIFIED_ALIASES){
+      const sub=unique(subjectByName.get(norm(discipline)));
+      if(!sub)continue;
+      const sid=key(sub.id),target=unique(titleMap.get(scoped(sid,topical(title))));
+      if(target)append(verifiedMap,scoped(sid,topical(alias)),target);
+    }
     function resolveSubject(x,fallback){
       const provided=key(x?.subjectId);if(provided)return unique(subjectById.get(provided))?provided:null;
       const label=typeof x?.subject==="string"?x.subject:x?.subjectName??x?.disc;
       if(key(label)){const sub=unique(subjectByName.get(norm(label)));return sub?key(sub.id):null;}
       return unique(subjectById.get(key(fallback)))?key(fallback):null;
     }
-    function resolve(sid,id,topic){
+    function resolve(sid,id,topic,verified=false){
       if(key(id)){const r=rows.get(key(id));return r&&r.subjectId===sid?r.id:null;}
       if(!sid||!topical(topic))return null;
-      const k=scoped(sid,topical(topic)),candidates=new Set([...(titleMap.get(k)||[]),...(aliasMap.get(k)||[])]);
+      const k=scoped(sid,topical(topic)),candidates=new Set([...(titleMap.get(k)||[]),...(aliasMap.get(k)||[]),...(verified?verifiedMap.get(k)||[]:[])]);
       return candidates.size===1?[...candidates][0]:null;
+    }
+    const missedQuestions=new Map(),missedReviews=new Map();
+    const sourceTopic=x=>typeof x?.topic==="string"?x.topic:x?.topic?.name??x?.topicName??x?.title??"";
+    function missed(map,x,sid,count){
+      const label=unique(subjectById.get(sid))?.name??(typeof x.subject==="string"?x.subject:"Disciplina não identificada");
+      const topic=key(sourceTopic(x))||"Assunto não informado",k=scoped(norm(label),topical(topic));
+      if(!map.has(k))map.set(k,{subject:label,topic,number:0,records:0});
+      const m=map.get(k);m.number+=count;m.records++;
     }
     const assocById=new Map(),assignedLaw=new Set(),laws=arr(s.legislation);
     const lawAvailable=typeof L()?.getAssociationsForContents==="function"&&typeof L()?.getArticleProgress==="function";
@@ -93,8 +126,8 @@
     for(const q of arr(s.questions)){
       if(!q||dateOK(q.date)&&q.date>today)continue;
       const correct=integer(q.correct),wrong=integer(q.wrong);if(correct===null||wrong===null||correct+wrong===0)continue;
-      const id=resolve(resolveSubject(q),q.contentId,typeof q.topic==="string"?q.topic:q.topic?.name??q.topicName);
-      if(!id){audit.unassignedQuestions+=correct+wrong;audit.unassignedQuestionRecords++;continue;}
+      const sid=resolveSubject(q),id=resolve(sid,q.contentId,sourceTopic(q),true);
+      if(!id){audit.unassignedQuestions+=correct+wrong;audit.unassignedQuestionRecords++;missed(missedQuestions,q,sid,correct+wrong);continue;}
       const m=rows.get(id).questions;m.records++;m.correct+=correct;m.wrong+=wrong;m.answered+=correct+wrong;
     }
     // Jurisprudência: minutos efetivamente salvos e/ou conclusão manual. Sem rateio de blocos compartilhados.
@@ -136,15 +169,20 @@
       }
     }
     // Não assumir que os agendamentos da revisão de questões são idênticos aos antigos agendamentos gerais.
-    const smart=Array.isArray(s.smartReviews)?s.smartReviews:Array.isArray(s.smartReviews?.items)?s.smartReviews.items:null;
+    const smartSource=smartReviewSource(s),smart=smartSource?.records??null;
     const other=Array.isArray(s.reviews)?s.reviews:null,seenReviewIds=new Set();
     for(const [source,records] of [["questionReviews",smart],["otherReviews",other]]){
       for(const x of arr(records)){
-        if(!x)continue;const rid=key(x.id);if(rid&&seenReviewIds.has(rid))continue;
-        const info=pendingReview(x);if(!info){if(!x.completed&&!x.mastered&&!x.dominated&&!key(x.status))audit.unknownReviewRecords++;continue;}
+        if(!x||typeof x!=="object"||Array.isArray(x)){audit.unknownReviewRecords++;continue;}const rid=key(x.id);if(rid&&seenReviewIds.has(rid))continue;
         if(rid)seenReviewIds.add(rid);
-        const id=resolve(resolveSubject(x),x.contentId,typeof x.topic==="string"?x.topic:x.topic?.name??x.topicName??x.title),r=rows.get(id);
-        if(!r){audit.unassignedOtherReviews++;continue;}incrementReview(r[source],info.date,today);
+        const info=pendingReview(x);if(!info){if(!x.completed&&!x.mastered&&!x.dominated&&!key(x.status))audit.unknownReviewRecords++;continue;}
+        const sid=resolveSubject(x),id=resolve(sid,x.contentId,sourceTopic(x),true),r=rows.get(id);
+        if(!r){
+          if(source==="questionReviews"){audit.unassignedQuestionReviews++;missed(missedReviews,x,sid,1);}
+          else audit.unassignedOtherReviews++;
+          continue;
+        }
+        incrementReview(r[source],info.date,today);
       }
     }
     for(const r of rows.values()){
@@ -165,7 +203,8 @@
       (b.priority.find(x=>x.kind==="late")?.count||0)-(a.priority.find(x=>x.kind==="late")?.count||0)||
       (b.priority.find(x=>x.kind==="due")?.count||0)-(a.priority.find(x=>x.kind==="due")?.count||0)||
       (a.coverage??101)-(b.coverage??101)||a.title.localeCompare(b.title,"pt-BR"));
-    return {date:today,rows:list,priority,audit,sources:{law:lawAvailable,lawReviews:lawReviewsAvailable,questionReviews:smart!==null,otherReviews:other!==null},
+    audit.unassignedQuestionTopics=[...missedQuestions.values()];audit.unassignedQuestionReviewTopics=[...missedReviews.values()];
+    return {date:today,rows:list,priority,audit,questionReviewSource:smartSource?.path??null,sources:{law:lawAvailable,lawReviews:lawReviewsAvailable,questionReviews:smart!==null,otherReviews:other!==null},
       subjects:subjects.map(x=>({id:key(x.id),name:x.name})),minimumSample:MIN_SAMPLE,lowAccuracy:LOW_ACCURACY};
   }
 
@@ -275,9 +314,12 @@
             <li>Questões respondidas sem conteúdo inequívoco: ${num(a.unassignedQuestions)} em ${num(a.unassignedQuestionRecords)} registro(s).</li>
             <li>Jurisprudência compartilhada ou sem vínculo inequívoco: ${num(a.unassignedJurisBlocks)} registro(s), ${dur(a.unassignedJurisMinutes)}.</li>
             <li>Ciclos válidos de Lei Seca sem conteúdo inequívoco: ${report.sources.lawReviews?num(a.unassignedLawReviews):"fonte indisponível"}.</li>
+            <li>Revisões inteligentes de questões pendentes sem conteúdo inequívoco: ${report.sources.questionReviews?num(a.unassignedQuestionReviews):"fonte indisponível"}.</li>
             <li>Registros pendentes de outras revisões sem conteúdo inequívoco: ${num(a.unassignedOtherReviews)}.</li>
             <li>Registros de revisão sem indicação reconhecível de situação/data: ${num(a.unknownReviewRecords)}.</li>
           </ul>
+          ${a.unassignedQuestionTopics.length?`<p><b>Assuntos de questões sem vínculo seguro:</b></p><ul>${a.unassignedQuestionTopics.map(x=>`<li>${esc(x.subject)} — ${esc(x.topic)}: ${num(x.number)} questão(ões).</li>`).join("")}</ul>`:""}
+          ${a.unassignedQuestionReviewTopics.length?`<p><b>Assuntos de revisões inteligentes sem vínculo seguro:</b></p><ul>${a.unassignedQuestionReviewTopics.map(x=>`<li>${esc(x.subject)} — ${esc(x.topic)}: ${num(x.number)} revisão(ões).</li>`).join("")}</ul>`:""}
           ${!report.sources.questionReviews?"A base de revisões inteligentes de questões não foi identificada neste estado. ":""}
           Registros sem vínculo seguro não são distribuídos artificialmente entre conteúdos.
         </div>
