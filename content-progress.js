@@ -1,8 +1,8 @@
-/* DELTA STUDY — MISSÃO 17.9.13.1 — Painel integrado por conteúdo v1.0.1.
+/* DELTA STUDY — MISSÃO 17.9.14 — Painel integrado por conteúdo v1.0.2.
    Consulta os registros existentes. Não grava, não recalcula tarefas, não altera prioridades do planejador. */
 (() => {
   "use strict";
-  const VERSION="1.0.1", MIN_SAMPLE=20, LOW_ACCURACY=60;
+  const VERSION="1.0.2", MIN_SAMPLE=20, LOW_ACCURACY=60;
   const DS=()=>window.DeltaStudy, L=()=>window.DeltaLegislation, LR=()=>window.DeltaLawReviews, S=()=>DS()?.getState?.();
   const arr=x=>Array.isArray(x)?x:[], $=id=>document.getElementById(id), key=x=>String(x??"").trim();
   const esc=x=>String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -57,7 +57,7 @@
   function getReport(s=S(),today=DS()?.today?.()){
     if(!s||!dateOK(today))return null;
     const audit={duplicateContents:0,unassignedLaw:0,unassignedQuestions:0,unassignedQuestionRecords:0,unassignedJurisBlocks:0,unassignedJurisMinutes:0,
-      unassignedLawReviews:0,unassignedQuestionReviews:0,unassignedOtherReviews:0,unknownReviewRecords:0,unassignedQuestionTopics:[],unassignedQuestionReviewTopics:[]};
+      unassignedLawReviews:0,mixedQuestions:0,mixedQuestionRecords:0,mixedQuestionReviews:0,unassignedQuestionReviews:0,unassignedOtherReviews:0,unknownReviewRecords:0,unassignedQuestionTopics:[],unassignedQuestionReviewTopics:[]};
     const subjects=arr(s.subjects).filter(x=>key(x?.id)),subjectById=new Map(),subjectByName=new Map();
     for(const sub of subjects){append(subjectById,key(sub.id),sub);append(subjectByName,norm(sub.name),sub)}
     const catalog=arr(s.contents).filter(c=>key(c?.id)),byId=new Map(),titleMap=new Map(),aliasMap=new Map(),rows=new Map(),materialMap=new Map();
@@ -98,6 +98,13 @@
     }
     const missedQuestions=new Map(),missedReviews=new Map();
     const sourceTopic=x=>typeof x?.topic==="string"?x.topic:x?.topic?.name??x?.topicName??x?.title??"";
+    // Registros marcados como variados são disciplinares e nunca recebem crédito por conteúdo.
+    // Reconhece também a denominação histórica exata, sem alterar registros antigos.
+    const mixed=x=>x?.contentScope==="mixed"||(!key(x?.contentId)&&topical(sourceTopic(x))==="assuntos variados");
+    function resolveQuestion(x,sid){
+      if(mixed(x)||x.contentScope==="catalog"&&!key(x.contentId))return null;
+      return resolve(sid,x.contentId,sourceTopic(x),true);
+    }
     function missed(map,x,sid,count){
       const label=unique(subjectById.get(sid))?.name??(typeof x.subject==="string"?x.subject:"Disciplina não identificada");
       const topic=key(sourceTopic(x))||"Assunto não informado",k=scoped(norm(label),topical(topic));
@@ -126,8 +133,13 @@
     for(const q of arr(s.questions)){
       if(!q||dateOK(q.date)&&q.date>today)continue;
       const correct=integer(q.correct),wrong=integer(q.wrong);if(correct===null||wrong===null||correct+wrong===0)continue;
-      const sid=resolveSubject(q),id=resolve(sid,q.contentId,sourceTopic(q),true);
-      if(!id){audit.unassignedQuestions+=correct+wrong;audit.unassignedQuestionRecords++;missed(missedQuestions,q,sid,correct+wrong);continue;}
+      const sid=resolveSubject(q),id=resolveQuestion(q,sid);
+      if(!id){
+        audit.unassignedQuestions+=correct+wrong;audit.unassignedQuestionRecords++;
+        if(mixed(q)){audit.mixedQuestions+=correct+wrong;audit.mixedQuestionRecords++;}
+        else missed(missedQuestions,q,sid,correct+wrong);
+        continue;
+      }
       const m=rows.get(id).questions;m.records++;m.correct+=correct;m.wrong+=wrong;m.answered+=correct+wrong;
     }
     // Jurisprudência: minutos efetivamente salvos e/ou conclusão manual. Sem rateio de blocos compartilhados.
@@ -176,9 +188,9 @@
         if(!x||typeof x!=="object"||Array.isArray(x)){audit.unknownReviewRecords++;continue;}const rid=key(x.id);if(rid&&seenReviewIds.has(rid))continue;
         if(rid)seenReviewIds.add(rid);
         const info=pendingReview(x);if(!info){if(!x.completed&&!x.mastered&&!x.dominated&&!key(x.status))audit.unknownReviewRecords++;continue;}
-        const sid=resolveSubject(x),id=resolve(sid,x.contentId,sourceTopic(x),true),r=rows.get(id);
+        const sid=resolveSubject(x),id=resolveQuestion(x,sid),r=rows.get(id);
         if(!r){
-          if(source==="questionReviews"){audit.unassignedQuestionReviews++;missed(missedReviews,x,sid,1);}
+          if(source==="questionReviews"){audit.unassignedQuestionReviews++;if(mixed(x))audit.mixedQuestionReviews++;else missed(missedReviews,x,sid,1);}
           else audit.unassignedOtherReviews++;
           continue;
         }
@@ -311,10 +323,10 @@
           <ul>
             <li>Conteúdos com identificação duplicada ou disciplina inválida: ${num(a.duplicateContents)}.</li>
             <li>Vínculos de Lei Seca sem ID ou sem associação identificável: ${report.sources.law?num(a.unassignedLaw):"fonte indisponível"}.</li>
-            <li>Questões respondidas sem conteúdo inequívoco: ${num(a.unassignedQuestions)} em ${num(a.unassignedQuestionRecords)} registro(s).</li>
+            <li>Questões respondidas sem vínculo específico: ${num(a.unassignedQuestions)} em ${num(a.unassignedQuestionRecords)} registro(s)${a.mixedQuestions?` (inclui ${num(a.mixedQuestions)} de assuntos variados, mantidas somente no desempenho geral/disciplinar)`:""}.</li>
             <li>Jurisprudência compartilhada ou sem vínculo inequívoco: ${num(a.unassignedJurisBlocks)} registro(s), ${dur(a.unassignedJurisMinutes)}.</li>
             <li>Ciclos válidos de Lei Seca sem conteúdo inequívoco: ${report.sources.lawReviews?num(a.unassignedLawReviews):"fonte indisponível"}.</li>
-            <li>Revisões inteligentes de questões pendentes sem conteúdo inequívoco: ${report.sources.questionReviews?num(a.unassignedQuestionReviews):"fonte indisponível"}.</li>
+            <li>Revisões inteligentes de questões pendentes sem conteúdo inequívoco: ${report.sources.questionReviews?num(a.unassignedQuestionReviews):"fonte indisponível"}${a.mixedQuestionReviews?` (${num(a.mixedQuestionReviews)} de assuntos variados)`:""}.</li>
             <li>Registros pendentes de outras revisões sem conteúdo inequívoco: ${num(a.unassignedOtherReviews)}.</li>
             <li>Registros de revisão sem indicação reconhecível de situação/data: ${num(a.unknownReviewRecords)}.</li>
           </ul>
