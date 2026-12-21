@@ -1,7 +1,7 @@
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
-   Missão 17.9.9.5.1 — preenchimento inteligente da lei seca
+   Missão 17.9.20 — tempo de atividades indisponíveis para doutrina
    planner.js
 ===================================================== */
 
@@ -391,15 +391,53 @@ const DeltaPlanner = (() => {
         return Object.fromEntries(parts.map(part => [part.key, part.minutes]));
     }
 
+    // Lei seca disponível apenas com referências realmente cadastradas,
+    // respeitando a desativação expressa da disciplina. Jurisprudência pode
+    // ser configurada por disciplina; os padrões são editáveis.
+    function subjectActivities(subject) {
+        if (!subject) return {law:true,jurisprudence:true};
+        const same = id => String(id ?? "") === String(subject.id);
+        const hasArticles = value => Array.isArray(value)
+            ? value.some(part => String(part ?? "").trim())
+            : Boolean(String(value ?? "").trim());
+        const law = subject.hasLegislation !== false && (
+            subject.id == null ||
+            (state().legislation || []).some(item => same(item.subjectId) && hasArticles(item.articles)) ||
+            (state().contents || []).some(item => same(item.subjectId) && hasArticles(item.articles))
+        );
+        const name = String(subject.name || "").normalize("NFD")
+            .replace(/[\u0300-\u036f]/g,"").toLowerCase().trim().replace(/\s+/g," ");
+        const defaultWithoutJuris = [
+            "portugues", "lingua portuguesa", "medicina legal", "criminologia",
+            "informatica", "nocoes de informatica", "raciocinio logico",
+            "raciocinio logico matematico", "matematica", "ingles", "lingua inglesa"
+        ].includes(name);
+        const jurisprudence = typeof subject.hasJurisprudence === "boolean"
+            ? subject.hasJurisprudence : !defaultWithoutJuris;
+        return {law,jurisprudence};
+    }
+
+    function redirectUnavailable(distribution, subject) {
+        const available = subjectActivities(subject);
+        const result = {...distribution};
+        for (const key of ["law", "jurisprudence"]) {
+            if (!available[key]) {
+                result.theory += result[key];
+                result[key] = 0;
+            }
+        }
+        return result;
+    }
+
     function distributeMinutes(availableMinutes, subject = null) {
         const settings = state().settings;
         const limit = clamp(Math.round(Number(availableMinutes) || 0), 0, 1440);
         const times = getActivityTimes();
-        const hasLaw = subject?.hasLegislation !== false;
-
+        // Dimensionar antes da transferência, para conservar inclusive
+        // minutos de uma meta explícita de lei seca sem material cadastrado.
         const requested = {
             theory: times.theory ?? 0,
-            law: hasLaw ? times.law ?? 0 : 0,
+            law: times.law ?? 0,
             jurisprudence: times.jurisprudence,
             questions: times.questions
         };
@@ -407,7 +445,7 @@ const DeltaPlanner = (() => {
         const result = fitMinutes(requested, limit);
         const remaining = limit - Object.values(result).reduce((sum, n) => sum + n, 0);
         const autoTheory = times.theory === null;
-        const autoLaw = hasLaw && times.law === null;
+        const autoLaw = times.law === null;
 
         if (autoTheory && autoLaw) {
             const rawPercentage = Number(settings.theoryPercentage ?? 67);
@@ -420,7 +458,7 @@ const DeltaPlanner = (() => {
             result.law = remaining;
         }
 
-        return result;
+        return redirectUnavailable(result, subject);
     }
 
     /* =================================================
@@ -1068,15 +1106,15 @@ const DeltaPlanner = (() => {
             .some(value => value > 0)).slice(0, count);
         if (!subjects.length) return createRestDay(date, 0, minutes);
 
-        const budget = distributeMinutes(minutes, {hasLegislation: subjects.some(subject => subject.hasLegislation !== false)});
+        const budget = distributeMinutes(minutes);
         const allocations = subjects.map(subject => ({
             subject, total: 0, blocks: {theory: 0, law: 0, jurisprudence: 0, questions: 0}
         }));
 
-        // Lei seca só entra onde existe legislação. As metas são diárias,
-        // não são multiplicadas pelo número de disciplinas.
+        // Distribuir as metas diárias uma vez. A parcela de cada disciplina
+        // que não tem lei seca/jurisprudência é convertida em doutrina.
         for (const type of ["law", "theory", "jurisprudence", "questions"]) {
-            const eligible = allocations.filter(item => type !== "law" || item.subject.hasLegislation !== false);
+            const eligible = [...allocations];
             if (!eligible.length) continue;
             const base = Math.floor(budget[type] / eligible.length);
             let extra = budget[type] % eligible.length;
@@ -1091,7 +1129,8 @@ const DeltaPlanner = (() => {
         }
 
         const blocks = allocations.filter(item => item.total > 0)
-            .map(item => createStudyDay(date, item.subject, item.total, plan, item.blocks));
+            .map(item => createStudyDay(date, item.subject, item.total, plan,
+                redirectUnavailable(item.blocks, item.subject)));
         if (!blocks.length) return createRestDay(date, 0, minutes);
         if (blocks.length === 1) return {...blocks[0], capacityMinutes: minutes};
 
@@ -1104,7 +1143,7 @@ const DeltaPlanner = (() => {
         // As tarefas e subjectIds identificam todas as disciplinas reais.
         // Priorizar uma disciplina jurídica para compatibilidade com
         // versões antigas do adaptador de legislação.
-        const primary = blocks.find(block => subjects.find(s => s.id === block.subjectId)?.hasLegislation !== false)
+        const primary = blocks.find(block => subjectActivities(subjects.find(s => s.id === block.subjectId)).law)
             || blocks[0];
         return {
             id: DS.uid(), date, type: "study",
@@ -1243,6 +1282,104 @@ const DeltaPlanner = (() => {
 
         );
 
+    }
+
+    /* =================================================
+       ADAPTAR ATIVIDADES SEM FONTE CADASTRADA
+    ================================================= */
+
+    function redistributeUnavailableActivities() {
+        const s = state();
+        const initial = s.planning;
+        const today = DS.today();
+        const eligibleDay = day => day.type === "study" &&
+            (day.date === today || (day.date > today && !hasActivity(day)));
+        const pending = (day,task) => (!task.status || task.status === "pending") &&
+            !task.completed && !task.readingProgress?.length &&
+            !task.completedAt && !task.notes && !task.lawStudyRecorded &&
+            Number(task.actualMinutes || 0) === 0 &&
+            !(s.studyLogs || []).some(log =>
+                (log.taskId != null && String(log.taskId) === String(task.id)) ||
+                (log.taskId == null && log.date === day.date &&
+                    (!log.type || log.type === task.type) &&
+                    (log.subjectId == null ||
+                        String(log.subjectId) === String(taskSubjectId(day,task)))));
+        const resolve = (day,task) => {
+            if (task.subjectId == null && daySubjectIds(day).length !== 1) return null;
+            const id = taskSubjectId(day,task);
+            return (s.subjects || []).find(subject => id != null && String(subject.id) === String(id));
+        };
+        const shouldConvert = (day,task) => {
+            const subject = resolve(day,task);
+            if (!subject || !pending(day,task)) return false;
+            const available = subjectActivities(subject);
+            // Um plano antigo pode conter referências manuais fora do catálogo.
+            // Não descartar uma leitura que de fato já está programada.
+            return (task.type === "law" && !available.law && !task.articles?.length) ||
+                (task.type === "jurisprudence" && !available.jurisprudence);
+        };
+        const affected = new Set();
+        for (const day of initial.filter(eligibleDay)) {
+            for (const task of day.tasks || []) {
+                if (shouldConvert(day,task)) affected.add(String(resolve(day,task).id));
+            }
+        }
+        if (!affected.size) {
+            DS.notify("Não há blocos pendentes sem fonte para adaptar.");
+            return false;
+        }
+
+        // Tirar apenas as reservas de páginas ainda não iniciadas das
+        // disciplinas afetadas. Os blocos serão preenchidos em ordem de
+        // data, sem repetir páginas já previstas em blocos protegidos.
+        const plan = [...initial].sort((a,b)=>a.date.localeCompare(b.date)).map(day => {
+            if (!eligibleDay(day)) return day;
+            return {...day,tasks:(day.tasks || []).map(task => {
+                const subject = resolve(day,task);
+                if (!subject || !affected.has(String(subject.id)) || !pending(day,task)) return task;
+                const convert = shouldConvert(day,task);
+                // No dia em andamento, conservar também os PDFs já
+                // programados. Só substituir os blocos vazios sem registro.
+                return convert || (task.type === "theory" && !hasActivity(day))
+                    ? {...task,contents:[],__rebuildPDF:true,__convertPDF:convert}
+                    : task;
+            })};
+        });
+        let converted = 0;
+        for (const day of plan) {
+            for (let index=0; index<(day.tasks || []).length; index++) {
+                const task = day.tasks[index];
+                if (!task.__rebuildPDF) continue;
+                const subject = resolve(day,task);
+                const contents = selectTheory(subject.id,Number(task.plannedMinutes || 0),plan);
+                const {__rebuildPDF, __convertPDF, ...original} = task;
+                const topics = [...new Set(contents.map(content=>content.title).filter(Boolean))];
+                if (__convertPDF) {
+                    converted++;
+                    // Manter o ID, a duração, a data, a disciplina e os
+                    // campos de registro. Não reutilizar metadados da fonte.
+                    const replacement = {...original,type:"theory",title:"Doutrina — PDF",
+                        subjectId:subject.id,contents,topics,articles:[],
+                        redirectedFrom:original.type,
+                        description:contents.length
+                            ? "Continuação do PDF no tempo de uma atividade indisponível."
+                            : "Não há novas páginas pendentes no catálogo para este bloco."};
+                    for (const key of ["source","integrationStatus","lawCandidates","lawPlanVersion",
+                        "lawAllocationVersion","lawReadingRate","lawStudyRecorded"]) delete replacement[key];
+                    day.tasks[index] = replacement;
+                } else {
+                    day.tasks[index] = {...original,contents,topics,description:contents.length
+                        ? "Estudar os conteúdos programados."
+                        : "Não há novas páginas pendentes no catálogo para este bloco."};
+                }
+            }
+        }
+        s.planning = plan;
+        if (!DS.commit(converted + " bloco(s) adaptados para PDF. Histórico e carga horária preservados.")) {
+            s.planning = initial;
+            return false;
+        }
+        return true;
     }
 
     /* =================================================
@@ -1597,6 +1734,10 @@ const DeltaPlanner = (() => {
 
                     Próximos 30 dias
 
+                </button>
+
+                <button type="button" class="secondary-button" data-plan-adapt-pdf>
+                    Adaptar blocos sem Lei Seca/Jurisprudência
                 </button>
 
             </div>
@@ -2091,6 +2232,15 @@ const DeltaPlanner = (() => {
 
                 </button>
 
+                <label>
+                    Jurisprudência nesta disciplina
+                    <select data-subject-juris="${escape(subject.id)}">
+                        <option value="auto" ${typeof subject.hasJurisprudence !== "boolean" ? "selected" : ""}>Automática (${subjectActivities(subject).jurisprudence ? "sim" : "não"})</option>
+                        <option value="yes" ${subject.hasJurisprudence === true ? "selected" : ""}>Sim</option>
+                        <option value="no" ${subject.hasJurisprudence === false ? "selected" : ""}>Não — continuar no PDF</option>
+                    </select>
+                </label>
+
             `;
 
             card.appendChild(element);
@@ -2100,6 +2250,20 @@ const DeltaPlanner = (() => {
     }
 
     function initSubjectTargets() {
+        $("subjects-list")?.addEventListener("change",event => {
+            const control = event.target.closest("[data-subject-juris]");
+            if (!control || !["auto","yes","no"].includes(control.value)) return;
+            const subject = state().subjects.find(item => String(item.id) === control.dataset.subjectJuris);
+            if (!subject) return;
+            const previous = subject.hasJurisprudence;
+            if (control.value === "auto") delete subject.hasJurisprudence;
+            else subject.hasJurisprudence = control.value === "yes";
+            if (!DS.commit("Disponibilidade de jurisprudência atualizada. Adapte os blocos no planejamento.")) {
+                if (previous === undefined) delete subject.hasJurisprudence;
+                else subject.hasJurisprudence = previous;
+                control.value = previous === true ? "yes" : previous === false ? "no" : "auto";
+            }
+        });
 
         $("subjects-list")?.addEventListener(
 
@@ -2239,6 +2403,15 @@ const DeltaPlanner = (() => {
 
             event => {
 
+                const adapt = event.target.closest("[data-plan-adapt-pdf]");
+                if (adapt) {
+                    if (confirm("Adaptar os blocos sem Lei Seca ou jurisprudência para PDF? " +
+                        "Datas, disciplinas, duração e tarefas com registros serão preservados. " +
+                        "As páginas de blocos de PDF ainda não iniciados em dias sem registros serão recalculadas.")) {
+                        redistributeUnavailableActivities();
+                    }
+                    return;
+                }
                 const button = event.target.closest(
                     "[data-plan-view]"
                 );
@@ -2295,7 +2468,7 @@ const DeltaPlanner = (() => {
 
     return {
 
-        version: "1.5.0",
+        version: "1.6.0",
         daySubjectIds,
         daySubjectLabel,
         taskSubjectId,
@@ -2319,6 +2492,8 @@ const DeltaPlanner = (() => {
         selectLegislation,
         buildLawPlan,
         redistributeLawFuture,
+        redistributeUnavailableActivities,
+        subjectActivities,
 
         getDay,
 
