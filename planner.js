@@ -1,7 +1,7 @@
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
-   Missão 17.9.20 — tempo de atividades indisponíveis para doutrina
+   Missão 17.9.21 — adaptação automática de blocos sem leitura
    planner.js
 ===================================================== */
 
@@ -391,19 +391,28 @@ const DeltaPlanner = (() => {
         return Object.fromEntries(parts.map(part => [part.key, part.minutes]));
     }
 
+    function hasLawArticles(value) {
+        if (Array.isArray(value)) return value.some(hasLawArticles);
+        if (value == null || typeof value === "object") return false;
+        const text = String(value).trim();
+        return Boolean(text && !/^(?:[-–—]+|n\/?a|nenhum(?:a)?|sem artigos)$/i.test(text));
+    }
+
+    function hasLawRows(rows) {
+        return Array.isArray(rows) && rows.some(row =>
+            hasLawArticles(typeof row === "object" && row !== null ? row.articles : row));
+    }
+
     // Lei seca disponível apenas com referências realmente cadastradas,
     // respeitando a desativação expressa da disciplina. Jurisprudência pode
     // ser configurada por disciplina; os padrões são editáveis.
     function subjectActivities(subject) {
         if (!subject) return {law:true,jurisprudence:true};
         const same = id => String(id ?? "") === String(subject.id);
-        const hasArticles = value => Array.isArray(value)
-            ? value.some(part => String(part ?? "").trim())
-            : Boolean(String(value ?? "").trim());
         const law = subject.hasLegislation !== false && (
             subject.id == null ||
-            (state().legislation || []).some(item => same(item.subjectId) && hasArticles(item.articles)) ||
-            (state().contents || []).some(item => same(item.subjectId) && hasArticles(item.articles))
+            (state().legislation || []).some(item => same(item.subjectId) && hasLawArticles(item.articles)) ||
+            (state().contents || []).some(item => same(item.subjectId) && hasLawArticles(item.articles))
         );
         const name = String(subject.name || "").normalize("NFD")
             .replace(/[\u0300-\u036f]/g,"").toLowerCase().trim().replace(/\s+/g," ");
@@ -941,18 +950,18 @@ const DeltaPlanner = (() => {
 
     function createStudyDay(date, subject, minutes, plan, override = null) {
 
-        const distribution = override || distributeMinutes(minutes, subject);
+        const distribution = {...(override || distributeMinutes(minutes, subject))};
         const scheduledMinutes = Object.values(distribution)
             .reduce((sum, value) => sum + value, 0);
         if (!scheduledMinutes) return createRestDay(date, 0, minutes);
 
-        const contents = selectTheory(
+        let contents = selectTheory(
             subject.id,
             distribution.theory,
             plan
         );
 
-        const topicContents = contents.length || distribution.theory > 0
+        let topicContents = contents.length || distribution.theory > 0
             ? contents
             : getPendingContents(subject.id).slice(0, 1);
 
@@ -961,6 +970,15 @@ const DeltaPlanner = (() => {
             : {articles:[]};
         const articles = lawPlan.articles;
 
+        // Mesmo disciplinas jurídicas podem ficar com um bloco sem artigos
+        // efetivamente distribuídos. Usar o tempo para avançar no mesmo PDF.
+        const lawToPDF = distribution.law > 0 && !hasLawRows(articles);
+        if (lawToPDF) {
+            distribution.theory += distribution.law;
+            distribution.law = 0;
+            contents = selectTheory(subject.id,distribution.theory,plan);
+            topicContents = contents;
+        }
         const topics = [...new Set(
             topicContents.map(content => content.title).filter(Boolean)
         )];
@@ -984,7 +1002,8 @@ const DeltaPlanner = (() => {
                     topics,
 
                     description: contents.length
-                        ? "Estudar os conteúdos programados."
+                        ? (lawToPDF ? "Estudar os conteúdos programados e continuar no PDF pelo tempo sem artigos de lei seca."
+                            : "Estudar os conteúdos programados.")
                         : "Conteúdo a definir no catálogo de PDFs."
 
                 }
@@ -1288,12 +1307,12 @@ const DeltaPlanner = (() => {
        ADAPTAR ATIVIDADES SEM FONTE CADASTRADA
     ================================================= */
 
-    function redistributeUnavailableActivities() {
+    function redistributeUnavailableActivities(options = {}) {
         const s = state();
         const initial = s.planning;
+        if (!Array.isArray(initial) || !initial.length) return false;
         const today = DS.today();
-        const eligibleDay = day => day.type === "study" &&
-            (day.date === today || (day.date > today && !hasActivity(day)));
+        const eligibleDay = day => day.type === "study" && day.date >= today;
         const pending = (day,task) => (!task.status || task.status === "pending") &&
             !task.completed && !task.readingProgress?.length &&
             !task.completedAt && !task.notes && !task.lawStudyRecorded &&
@@ -1309,14 +1328,41 @@ const DeltaPlanner = (() => {
             const id = taskSubjectId(day,task);
             return (s.subjects || []).find(subject => id != null && String(subject.id) === String(id));
         };
+        const availabilityBySubject = new Map();
+        const decisions = new Map();
         const shouldConvert = (day,task) => {
-            const subject = resolve(day,task);
-            if (!subject || !pending(day,task)) return false;
-            const available = subjectActivities(subject);
-            // Um plano antigo pode conter referências manuais fora do catálogo.
-            // Não descartar uma leitura que de fato já está programada.
-            return (task.type === "law" && !available.law && !task.articles?.length) ||
-                (task.type === "jurisprudence" && !available.jurisprudence);
+            if (decisions.has(task)) return decisions.get(task);
+            let convert = false;
+            if (["law","jurisprudence"].includes(task.type) && pending(day,task)) {
+                const subject = resolve(day,task);
+                if (subject) {
+                    const key = String(subject.id);
+                    if (!availabilityBySubject.has(key)) {
+                        availabilityBySubject.set(key,subjectActivities(subject));
+                    }
+                    const available = availabilityBySubject.get(key);
+                    if (task.type === "jurisprudence") {
+                        convert = !available.jurisprudence;
+                    } else if (!hasLawRows(task.articles)) {
+                        // Nunca retirar artigos reais, inclusive referências manuais
+                        // ou leituras suplementares resolvidas na Missão do Dia.
+                        const readingAPI = window.DeltaDailyStudy?.getLawReadings;
+                        const supplemental = task.lawPlanVersion !== 1 &&
+                            typeof readingAPI === "function" &&
+                            hasLawRows(readingAPI(day,task));
+                        const emptyAllocation = Number(task.lawPlanVersion) === 1 ||
+                            Number(task.lawAllocationVersion) === 2 ||
+                            /sem legisla[cç][aã]o pendente cadastrada|artigos a definir no cat[aá]logo/i
+                                .test(String(task.description || ""));
+                        // No plano dimensionado, artigos vazios são uma indicação
+                        // concreta de que a sessão ficou sem leitura, mesmo que
+                        // existam referências cadastradas em outros assuntos.
+                        convert = !supplemental && (!available.law || emptyAllocation);
+                    }
+                }
+            }
+            decisions.set(task,convert);
+            return convert;
         };
         const affected = new Set();
         for (const day of initial.filter(eligibleDay)) {
@@ -1325,7 +1371,7 @@ const DeltaPlanner = (() => {
             }
         }
         if (!affected.size) {
-            DS.notify("Não há blocos pendentes sem fonte para adaptar.");
+            if (!options.silent) DS.notify("Não há blocos pendentes sem fonte para adaptar.");
             return false;
         }
 
@@ -1358,11 +1404,12 @@ const DeltaPlanner = (() => {
                     converted++;
                     // Manter o ID, a duração, a data, a disciplina e os
                     // campos de registro. Não reutilizar metadados da fonte.
-                    const replacement = {...original,type:"theory",title:"Doutrina — PDF",
+                    const replacement = {...original,type:"theory",title:"Doutrina — PDF (continuação)",
                         subjectId:subject.id,contents,topics,articles:[],
                         redirectedFrom:original.type,
                         description:contents.length
-                            ? "Continuação do PDF no tempo de uma atividade indisponível."
+                            ? "Continuação do PDF no tempo de " +
+                                (original.type === "law" ? "Lei Seca sem artigos programados." : "jurisprudência indisponível para a disciplina.")
                             : "Não há novas páginas pendentes no catálogo para este bloco."};
                     for (const key of ["source","integrationStatus","lawCandidates","lawPlanVersion",
                         "lawAllocationVersion","lawReadingRate","lawStudyRecorded"]) delete replacement[key];
@@ -1375,7 +1422,8 @@ const DeltaPlanner = (() => {
             }
         }
         s.planning = plan;
-        if (!DS.commit(converted + " bloco(s) adaptados para PDF. Histórico e carga horária preservados.")) {
+        if (!DS.commit(options.silent ? undefined :
+            converted + " bloco(s) adaptados para PDF. Histórico e carga horária preservados.")) {
             s.planning = initial;
             return false;
         }
@@ -2258,7 +2306,7 @@ const DeltaPlanner = (() => {
             const previous = subject.hasJurisprudence;
             if (control.value === "auto") delete subject.hasJurisprudence;
             else subject.hasJurisprudence = control.value === "yes";
-            if (!DS.commit("Disponibilidade de jurisprudência atualizada. Adapte os blocos no planejamento.")) {
+            if (!DS.commit("Disponibilidade de jurisprudência atualizada. Blocos pendentes serão adaptados automaticamente.")) {
                 if (previous === undefined) delete subject.hasJurisprudence;
                 else subject.hasJurisprudence = previous;
                 control.value = previous === true ? "yes" : previous === false ? "no" : "auto";
@@ -2334,6 +2382,28 @@ const DeltaPlanner = (() => {
     /* =================================================
        INICIALIZAÇÃO
     ================================================= */
+
+    // A rotina também corrige planos gravados anteriormente ou restaurados
+    // da nuvem. Executar após os eventos síncronos (catálogo e demais módulos
+    // já carregados), evitando reentrar em DS.commit/refreshAll.
+    let autoAdaptQueued = false;
+    let autoAdaptRunning = false;
+
+    function queueUnavailableAdaptation() {
+        if (autoAdaptQueued || autoAdaptRunning) return;
+        autoAdaptQueued = true;
+        Promise.resolve().then(() => {
+            autoAdaptQueued = false;
+            autoAdaptRunning = true;
+            try {
+                redistributeUnavailableActivities({silent:true});
+            } catch (error) {
+                console.error("Não foi possível adaptar automaticamente os blocos:",error);
+            } finally {
+                autoAdaptRunning = false;
+            }
+        });
+    }
 
     function refresh() {
 
@@ -2432,7 +2502,10 @@ const DeltaPlanner = (() => {
 
         document.addEventListener(
             "delta:updated",
-            refresh
+            () => {
+                refresh();
+                queueUnavailableAdaptation();
+            }
         );
 
         document.addEventListener(
@@ -2451,6 +2524,9 @@ const DeltaPlanner = (() => {
                 ) {
 
                     refresh();
+                    if (["planning","daily"].includes(event.detail.page)) {
+                        queueUnavailableAdaptation();
+                    }
 
                 }
 
@@ -2459,6 +2535,7 @@ const DeltaPlanner = (() => {
         );
 
         refresh();
+        queueUnavailableAdaptation();
 
         console.log(
             "DELTA STUDY — Planejamento inteligente carregado."
@@ -2468,7 +2545,7 @@ const DeltaPlanner = (() => {
 
     return {
 
-        version: "1.6.0",
+        version: "1.6.1",
         daySubjectIds,
         daySubjectLabel,
         taskSubjectId,
