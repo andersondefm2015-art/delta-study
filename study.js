@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.23 — pendências acumuladas e registro na data efetiva
+   Missão 17.9.24 — metas do edital e novo ciclo
 ===================================================== */
 
 "use strict";
@@ -28,6 +28,10 @@ const DeltaDailyStudy = (() => {
         return selectedDate || DS.today();
     }
 
+    const archived = task => ["rescheduled","cancelled"].includes(task.status);
+    const eligible = (day,task) => !archived(task) && (DP.isTaskEligible?.(day,task) ?? true);
+    const visible = day => DP.viewDay?.(day) ?? day;
+
     function getDay() {
         return DP.getDay(currentDate());
     }
@@ -43,7 +47,7 @@ const DeltaDailyStudy = (() => {
         for (const day of previousDays) {
             for (const task of day.tasks || []) {
                 if (task.id == null || task.completed === true ||
-                    ["completed","cancelled","rescheduled"].includes(task.status)) continue;
+                    ["completed","cancelled","rescheduled"].includes(task.status) || !eligible(day,task)) continue;
                 const key = String(task.id);
                 if (seen.has(key)) continue;
                 seen.add(key);
@@ -56,7 +60,7 @@ const DeltaDailyStudy = (() => {
     function getTaskContext(id) {
         const day = getDay();
         const task = day?.tasks?.find(task => String(task.id) === String(id));
-        if (task) return {day,task};
+        if (task && !archived(task) && (task.completed || eligible(day,task))) return {day,task};
         return pendingEntries(currentDate()).find(entry => String(entry.task.id) === String(id)) || null;
     }
 
@@ -70,7 +74,7 @@ const DeltaDailyStudy = (() => {
     }
 
     function taskSubjectId(day, task) {
-        return task?.subjectId ?? day?.subjectId ?? null;
+        return task?.type === "simulation" ? null : task?.subjectId ?? day?.subjectId ?? null;
     }
 
     // Rótulo de exibição: usa o vínculo cadastrado, sem modificar o planejamento.
@@ -871,7 +875,7 @@ const DeltaDailyStudy = (() => {
         const topicKeys = new Set(topics.map(lawTopicKey));
         const contexts = [];
         // IDs das tarefas de doutrina do mesmo dia, inclusive planos antigos.
-        (day.tasks || []).filter(other =>
+        (day.tasks || []).filter(other => !archived(other) &&
             other.type === "theory" &&
             String(taskSubjectId(day, other)) === String(subjectId)
         ).forEach(other => {
@@ -1601,7 +1605,7 @@ const DeltaDailyStudy = (() => {
 
                     const day = DP.getDay(date);
 
-                    const tasks = day?.tasks || [];
+                    const tasks = (day?.tasks || []).filter(task=>!archived(task));
 
                     const completed = tasks.filter(
                         task => task.completed
@@ -1795,7 +1799,8 @@ const DeltaDailyStudy = (() => {
 
     function render() {
 
-        const day = getDay();
+        const originalDay = getDay();
+        const day = visible(originalDay);
         const pending = pendingEntries(currentDate());
         lastRenderedToday = DS.today();
 
@@ -1816,12 +1821,23 @@ const DeltaDailyStudy = (() => {
         const todayHTML = !day
             ? '<div class="empty-state">Nenhuma atividade programada para esta data.</div>'
             : !(day.tasks || []).length
-                ? '<div class="empty-state">Dia reservado para descanso.</div>'
+                ? '<div class="empty-state">Nenhuma atividade programada para esta data.</div>'
                 : day.tasks.map(task=>renderTask(day,task)).join("");
 
+        const archivedHistory = currentDate() < DS.today() && originalDay
+            ? (originalDay.tasks || []).filter(task=>task.status==="rescheduled" &&
+                (hasProgress(task)||task.notes||task.lawStudyRecorded)).map(task=>`
+                <article class="task-card">
+                    <h3>${esc(task.title)}</h3>
+                    <p>Disciplina: ${esc(taskSubjectLabel(originalDay,task))}</p>
+                    <span class="status-badge">Reprogramada — registro histórico</span>
+                    <p>Tempo registrado: ${formatMinutes(task.actualMinutes||0)}</p>
+                    ${(task.readingProgress||[]).map(item=>`<p>Páginas registradas: ${esc(item.startPage)} a ${esc(item.lastPage)}</p>`).join("")}
+                    ${task.notes ? `<p>${esc(task.notes)}</p>` : ""}
+                </article>`).join("") : "";
         DS.setHTML("daily-tasks",backlog +
             (pending.length ? '<h3 style="margin:20px 0 12px;">Atividades programadas para hoje</h3>' : "") +
-            todayHTML);
+            todayHTML + archivedHistory);
 
         renderHistory();
         document.dispatchEvent(new CustomEvent("delta:daily-date", {
@@ -2180,14 +2196,14 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.8.0 carregado."
+            "DELTA STUDY — study.js 1.9.0 carregado."
 
         );
     }
 
     return {
 
-        version: "1.8.0",
+        version: "1.9.0",
 
         init,
 
@@ -2232,5 +2248,5 @@ if (document.readyState === "complete") {
 }
 
 /* =====================================================
-   FIM DO STUDY.JS — VERSÃO 1.8.0
+   FIM DO STUDY.JS — VERSÃO 1.9.0
 ===================================================== */
