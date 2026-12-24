@@ -19,9 +19,9 @@
     </style>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
     <script src="supabase.js?v=1.6" defer></script>
-    <script src="access.js?v=1.0.0" defer></script>
+    <script src="study-access-17.9.25.1.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
-    <script src="app.js?v=17.9.25" defer></script>
+    <script src="study-core-17.9.25.1.js" defer></script>
     <script src="planner.js?v=1.7.0" defer></script>
     <script src="study.js?v=1.9.0" defer></script>
     <script src="materials.js?v=1.3.0" defer></script>
@@ -31,7 +31,7 @@
     <script src="content-progress.js?v=1.0.2" defer></script>
     <script src="questions.js?v=1.0" defer></script>
     <script src="reviews.js?v=1.0" defer></script>
-    <script src="auth.js?v=1.3.0" defer></script>
+    <script src="auth.js?v=1.3.0-1729251" defer></script>
     <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
     <script src="reports.js?v=1.0" defer></script>
     <script src="integration.js?v=1.0" defer></script>
@@ -57,11 +57,11 @@
 <body>
 <div id="ds-access-gate" role="status" aria-live="polite">
     <section><h1>Δ DELTA STUDY</h1><p id="ds-gate-message">Validando sua sessão e autorização…</p>
-    <a href="login.html">Ir à página de login</a>
+    <a href="login.html">Ir à página de login</a> · <a href="index.html?retry=17.9.25.1" id="ds-retry-access">Tentar novamente</a>
     <noscript><p>Ative o JavaScript para entrar na plataforma.</p></noscript></section>
 </div>
 
-<div class="app-container">
+<div class="app-container" hidden>
 
     <!-- MENU LATERAL -->
 
@@ -855,5 +855,34 @@
 
 <div id="notification" role="status" aria-live="polite"></div>
 
+<script>
+(function(){
+    "use strict";
+    const status = () => document.getElementById("ds-gate-message");
+    document.getElementById("ds-retry-access")?.addEventListener("click",event=>{event.preventDefault();location.reload();});
+    const ready = () => document.documentElement.getAttribute("data-ds-access")==="ready";
+    const timer = setTimeout(function() {
+        if(!ready()) {
+            const el=status();
+            if(el && !el.dataset.kind) el.textContent="O carregamento está demorando. Clique em Tentar novamente ou volte ao login.";
+            else if(el && el.dataset.kind==="info") el.textContent="O carregamento está demorando. Clique em Tentar novamente ou volte ao login.";
+        }
+    }, 25000);
+    async function start() {
+        try {
+            if (window.DeltaAccess?.version !== "1.0.1" || typeof window.DeltaAccess.bootStudy !== "function")
+                throw new Error("Controlador de acesso incompatível ou não carregado.");
+            const opened=await window.DeltaAccess.bootStudy();
+            if(opened!==true && !ready() && status()?.dataset.kind!=="error" && status()?.dataset.kind!=="warning")
+                status().textContent="A sessão não foi liberada. Volte ao login ou tente novamente.";
+        } catch (error) {
+            console.error("Delta Study — inicialização do portal:",error.message);
+            const el=status(); if(el){el.textContent="Falha ao carregar o portal. Clique em Tentar novamente.";el.dataset.kind="error";}
+        } finally { clearTimeout(timer); }
+    }
+    if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",start,{once:true});
+    else start();
+})();
+</script>
 </body>
 </html>
