@@ -22,7 +22,7 @@
 
     "use strict";
 
-    const VERSION = "1.2.0";
+    const VERSION = "1.3.0";
     const ROOT_ID = "mentor-daily-root";
     const STYLE_ID = "mentor-daily-styles";
 
@@ -274,7 +274,7 @@
 
                 if (day && day.date === date) {
 
-                    return day;
+                    return planner.viewDay?.(day) ?? day;
 
                 }
 
