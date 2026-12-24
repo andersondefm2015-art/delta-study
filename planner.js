@@ -1,7 +1,7 @@
 /* =====================================================
    DELTA STUDY 1.0
    MOTOR DE PLANEJAMENTO INTELIGENTE
-   Missão 17.9.21 — adaptação automática de blocos sem leitura
+   Missão 17.9.24 — disciplinas com meta e reinício do ciclo
    planner.js
 ===================================================== */
 
@@ -58,6 +58,56 @@ const DeltaPlanner = (() => {
     /* =================================================
        CONTEÚDOS E DISCIPLINAS
     ================================================= */
+
+    // Uma lista de metas individuais já salva é a seleção do edital.
+    // Instalações antigas sem essa configuração continuam usando disciplinas ativas.
+    function planningSubjects() {
+        const active = DS.activeSubjects?.() ?? (state().subjects || []).filter(subject=>subject.active!==false);
+        const goals = state().settings?.mentorGoals?.subjectGoals;
+        if (!goals || typeof goals !== "object" || Array.isArray(goals)) return active;
+        return active.filter(subject => {
+            const value = Object.hasOwn(goals, String(subject.id)) ? goals[String(subject.id)] : null;
+            return (typeof value === "number" || (typeof value === "string" && value.trim() !== "")) &&
+                Number.isFinite(Number(value)) && Number(value) >= 1 && Number(value) <= 100;
+        });
+    }
+
+    function archivedTask(task) {
+        return ["rescheduled","cancelled"].includes(task.status);
+    }
+
+    function completedTask(task) {
+        return task.completed === true || task.status === "completed";
+    }
+
+    function isTaskEligible(day, task) {
+        if (archivedTask(task)) return false;
+        const id = taskSubjectId(day, task);
+        // Simulados gerais não pertencem a uma matéria isolada.
+        return id == null ? planningSubjects().length > 0 :
+            planningSubjects().some(subject => String(subject.id) === String(id));
+    }
+
+    function visibleTasks(day) {
+        return (day?.tasks || []).filter(task => !archivedTask(task) &&
+            (completedTask(task) || isTaskEligible(day,task)));
+    }
+
+    // Projeção de leitura: nunca altera a tarefa original nem o histórico.
+    function viewDay(day) {
+        if (!day) return null;
+        const tasks = visibleTasks(day);
+        const subjectIds = [...new Set(tasks.map(task => taskSubjectId(day,task)).filter(id => id != null))];
+        const subjectAllocations = subjectIds.map(id => ({
+            subjectId:id,subjectName:DS.subjectName(id),
+            minutes:tasks.filter(task=>String(taskSubjectId(day,task))===String(id))
+                .reduce((sum,task)=>sum+Number(task.plannedMinutes||0),0)
+        }));
+        return {...day,tasks,subjectIds,subjectId:subjectIds[0]??null,subjectAllocations,
+            subjectName:subjectIds.length ? subjectIds.map(id=>DS.subjectName(id)).join(" • ") :
+                tasks.length && day.type==="simulation" ? "Simulado geral" : "Nenhuma disciplina programada",
+            availableMinutes:tasks.reduce((sum,task)=>sum+Number(task.plannedMinutes||0),0)};
+    }
 
     function getContents(subjectId) {
 
@@ -134,7 +184,7 @@ const DeltaPlanner = (() => {
     ================================================= */
 
     function taskSubjectId(day, task) {
-        return task.subjectId ?? day.subjectId ?? null;
+        return task.type === "simulation" ? null : task.subjectId ?? day?.subjectId ?? null;
     }
 
     function daySubjectIds(day) {
@@ -162,7 +212,7 @@ const DeltaPlanner = (() => {
 
         const planned = plan
             .filter(day =>
-                daySubjectIds(day).includes(subjectId) &&
+                (day.tasks || []).some(task => !archivedTask(task) && taskSubjectId(day,task) === subjectId) &&
                 day.date < beforeDate &&
                 day.type === "study"
             )
@@ -183,7 +233,7 @@ const DeltaPlanner = (() => {
                 if (!tasks.length && day.subjectId === subjectId) {
                     return sum + Number(day.availableMinutes || 0);
                 }
-                return sum + tasks.filter(task => taskSubjectId(day, task) === subjectId)
+                return sum + tasks.filter(task => !archivedTask(task) && taskSubjectId(day, task) === subjectId)
                     .reduce((total, task) => total + Number(task.plannedMinutes || 0), 0);
             }, 0);
     }
@@ -270,11 +320,11 @@ const DeltaPlanner = (() => {
             .filter(day => day.type === "study")
             .reduce(
                 (sum, day) =>
-                    sum + Number(day.availableMinutes || 0),
+                    sum + visibleTasks(day).reduce((n,task)=>n+Number(task.plannedMinutes||0),0),
                 0
             );
 
-        const active = DS.activeSubjects();
+        const active = planningSubjects();
 
         const targetWeight = item =>
             Number(item.targetMinutes) > 0
@@ -321,7 +371,7 @@ const DeltaPlanner = (() => {
 
     function rankSubjects(date, plan) {
 
-        const ranked = DS.activeSubjects()
+        const ranked = planningSubjects()
             .map(subject =>
                 scoreSubject(subject, date, plan)
             )
@@ -480,7 +530,7 @@ const DeltaPlanner = (() => {
             .filter(day => day.date >= DS.today())
             .flatMap(day => day.tasks || [])
             .filter(task =>
-                task.type === "theory" &&
+                task.type === "theory" && !completedTask(task) &&
                 task.status !== "rescheduled" &&
                 task.status !== "cancelled"
             )
@@ -657,7 +707,7 @@ const DeltaPlanner = (() => {
         const topics = (task.topics || []).filter(Boolean);
         const keys = new Set(topics.map(lawTopic));
         const contexts = (day.tasks || []).filter(other =>
-            other.type === "theory" && String(lawSubjectId(day,other)) === String(subjectId))
+            other.type === "theory" && lawTaskActive(other) && String(lawSubjectId(day,other)) === String(subjectId))
             .flatMap(other => other.contents || [])
             .filter(content => !keys.size || keys.has(lawTopic(content.title)));
         topics.forEach(title => {
@@ -881,7 +931,7 @@ const DeltaPlanner = (() => {
         let changed = 0;
         for (const day of ordered.filter(day => !preserve(day))) {
             const copy = {...day,tasks:(day.tasks || []).map(task => {
-                if (task.type !== "law" || !lawTaskActive(task) || !lawSubjectId(day,task)) return task;
+                if (task.type !== "law" || !isTaskEligible(day,task) || !lawSubjectId(day,task)) return task;
                 const subjectId = lawSubjectId(day,task);
                 const current = selectLegislation(subjectId,lawTaskContexts(day,task));
                 (task.articles || []).forEach(row => {
@@ -951,6 +1001,14 @@ const DeltaPlanner = (() => {
     function createStudyDay(date, subject, minutes, plan, override = null) {
 
         const distribution = {...(override || distributeMinutes(minutes, subject))};
+        const existingDay = plan.find(day=>day.date===date);
+        for (const type of ["questions","jurisprudence"]) {
+            if ((existingDay?.tasks||[]).some(task=>task.type===type && completedTask(task) &&
+                String(taskSubjectId(existingDay,task))===String(subject.id))) {
+                distribution.theory += distribution[type] || 0;
+                distribution[type] = 0;
+            }
+        }
         const scheduledMinutes = Object.values(distribution)
             .reduce((sum, value) => sum + value, 0);
         if (!scheduledMinutes) return createRestDay(date, 0, minutes);
@@ -1313,7 +1371,7 @@ const DeltaPlanner = (() => {
         if (!Array.isArray(initial) || !initial.length) return false;
         const today = DS.today();
         const eligibleDay = day => day.type === "study" && day.date >= today;
-        const pending = (day,task) => (!task.status || task.status === "pending") &&
+        const pending = (day,task) => isTaskEligible(day,task) && (!task.status || task.status === "pending") &&
             !task.completed && !task.readingProgress?.length &&
             !task.completedAt && !task.notes && !task.lawStudyRecorded &&
             Number(task.actualMinutes || 0) === 0 &&
@@ -1434,12 +1492,14 @@ const DeltaPlanner = (() => {
        GERAR PLANEJAMENTO
     ================================================= */
 
-    function generatePlan(days = HORIZON) {
+    function generatePlan(days = HORIZON, options = {}) {
 
-        if (!DS.activeSubjects().length) {
+        if (options.restart) return restartPlan(days);
+
+        if (!planningSubjects().length) {
 
             DS.notify(
-                "Cadastre e ative pelo menos uma disciplina.",
+                "Cadastre e ative pelo menos uma disciplina com meta individual.",
                 "error"
             );
 
@@ -1557,61 +1617,90 @@ const DeltaPlanner = (() => {
        REPROGRAMAR PENDÊNCIAS
     ================================================= */
 
-    function reschedulePending() {
-
-        const currentDate = DS.today();
-
-        const pending = state().planning
-
-            .filter(day => day.date < currentDate)
-
-            .flatMap(day => day.tasks || [])
-
-            .filter(task =>
-
-                task.completed !== true &&
-
-                task.status !== "rescheduled" &&
-
-                task.status !== "cancelled"
-
-            );
-
-        if (!pending.length) {
-
-            DS.notify(
-                "Nenhuma tarefa anterior pendente."
-            );
-
-            return;
-
+    function restartPlan(days = HORIZON) {
+        const s = state();
+        const today = DS.today();
+        const oldPlan = s.planning;
+        const oldSettings = s.settings;
+        const stamp = new Date().toISOString();
+        const historic = new Map();
+        const logIds = new Set((s.studyLogs || []).filter(log=>log.taskId != null).map(log=>String(log.taskId)));
+        const preservedTask = task => completedTask(task) || Number(task.actualMinutes||0)>0 ||
+            Boolean(task.notes || task.completedAt || task.lawStudyRecorded || task.readingProgress?.length) ||
+            logIds.has(String(task.id));
+        for (const day of oldPlan || []) {
+            // O passado continua consultável. No futuro, conservar somente
+            // registros reais; reservas vazias serão substituídas.
+            const tasks = (day.tasks || []).filter(task =>
+                day.date < today || preservedTask(task)).map(task => {
+                const original=day.date>=today && task.subjectId == null && task.type!=="simulation"
+                    ? {...task,subjectId:taskSubjectId(day,task)} : task;
+                if (completedTask(task) || archivedTask(task)) return original;
+                return {...original,status:"rescheduled",rescheduledAt:stamp,rescheduledOn:today};
+            });
+            if (day.date < today || tasks.length) historic.set(day.date,{...day,tasks});
         }
+        const plan = [...historic.values()];
+        const simulationDates = planningSubjects().length ? (DS.simulationSchedule() || [])
+            .filter(item=>item.date>=today) : [];
+        const simulationQueue = [];
+        for (let i=0;i<days;i++) {
+            const date = DS.addDays(today,i);
+            const old = historic.get(date);
+            const saved = old?.tasks || [];
+            const capacity = Math.max(0,Number(DS.getAvailableMinutes(date))||0);
+            // Tempo realmente registrado no dia, incluindo atividades acumuladas
+            // estudadas nesse dia (sem contar duas vezes os próprios logs).
+            const logs = (s.studyLogs || []).filter(log=>log.date===date);
+            const logged = logs.reduce((sum,log)=>sum+Math.max(0,Number(log.minutes)||0),0);
+            const unlogged = saved.filter(task=>!logIds.has(String(task.id)))
+                .reduce((sum,task)=>sum+Math.max(0,Number(task.actualMinutes)||0),0);
+            const finishedReserve = saved.filter(completedTask).reduce((sum,task)=>sum+
+                Math.max(0,Number(task.plannedMinutes||0)-Number(task.actualMinutes||0)),0);
+            const used = Math.min(capacity,logged+unlogged+finishedReserve);
+            const remaining = Math.max(0,capacity-used);
+            simulationQueue.push(...simulationDates.filter(item=>item.date===date));
+            const completedSimulation = saved.some(task=>task.type==="simulation" && completedTask(task));
+            if (completedSimulation && simulationQueue.length) simulationQueue.shift();
+            let next;
+            if (!remaining || !planningSubjects().length) {
+                next = createRestDay(date,0,capacity);
+            } else if (simulationQueue.length) {
+                const due=simulationQueue.shift();
+                next=createSimulationDay(date,remaining);
+                next.originalDate=due.date;
+            } else {
+                next=createMultiStudyDay(date,remaining,plan);
 
-        const confirmed = confirm(
+            }
+            const merged = [...saved,...next.tasks];
+            const activeTasks = merged.filter(task=>!archivedTask(task));
+            const ids = [...new Set(activeTasks.filter(task=>task.type!=="simulation").map(task=>task.subjectId).filter(id=>id!=null))];
+            const day = {...next,id:old?.id||next.id,capacityMinutes:capacity,tasks:merged,
+                subjectId:ids[0]??null,subjectIds:ids,
+                subjectName: ids.length ? ids.map(id=>DS.subjectName(id)).join(" • ") : next.subjectName,
+                subjectAllocations:ids.map(id=>({subjectId:id,subjectName:DS.subjectName(id),
+                    minutes:activeTasks.filter(task=>String(task.subjectId)===String(id))
+                        .reduce((sum,task)=>sum+Number(task.plannedMinutes||0),0)})),
+                type:activeTasks.some(task=>task.type==="simulation") && !ids.length ? "simulation" :
+                    ids.length ? "study" : next.type,
+                availableMinutes:activeTasks.reduce((sum,task)=>sum+Number(task.plannedMinutes||0),0)};
+            const existing=plan.findIndex(item=>item.date===date);
+            if(existing>=0) plan[existing]=day; else plan.push(day);
+        }
+        s.planning=plan.sort((a,b)=>a.date.localeCompare(b.date));
+        s.settings={...oldSettings,planningCycleStart:today,lawLastRedistributedDate:today};
+        if (!DS.commit("Novo ciclo iniciado. Histórico e progresso preservados.")) {
+            s.planning=oldPlan; s.settings=oldSettings; return false;
+        }
+        return true;
+    }
 
-            `Existem ${pending.length} tarefas pendentes. ` +
-
-            "Deseja recalcular o planejamento futuro, " +
-
-            "preservando o histórico e retomando os " +
-
-            "conteúdos ainda não concluídos?"
-
-        );
-
-        if (!confirmed) return;
-
-        /*
-           Nesta versão, as pendências permanecem
-           registradas no histórico.
-
-           A retomada dos PDFs usa lastPage e completed.
-           O remanejamento individual de tarefas será
-           implementado no módulo study.js.
-        */
-
-        generatePlan(HORIZON);
-
+    function reschedulePending() {
+        if (!confirm("Iniciar novo ciclo de estudos a partir de hoje? " +
+            "As tarefas antigas não concluídas deixarão de ser pendências e o conteúdo restante será redistribuído. " +
+            "Registros, páginas já estudadas e atividades finalizadas serão preservados.")) return false;
+        return generatePlan(HORIZON,{restart:true});
     }
 
     /* =================================================
@@ -1724,7 +1813,7 @@ const DeltaPlanner = (() => {
 
         const plan = state().planning.filter(
             day => day.date >= DS.today()
-        );
+        ).map(viewDay);
 
         if (!plan.length) {
 
@@ -1903,7 +1992,7 @@ const DeltaPlanner = (() => {
 
         if (window.DeltaDailyStudy) return;
 
-        const day = getDay();
+        const day = viewDay(getDay());
 
         if (!day) {
 
@@ -2459,6 +2548,7 @@ const DeltaPlanner = (() => {
         if (reschedule) {
 
             reschedule.dataset.moduleReady = "true";
+            reschedule.textContent = "Reprogramar a partir de hoje";
 
             reschedule.addEventListener(
                 "click",
@@ -2545,7 +2635,8 @@ const DeltaPlanner = (() => {
 
     return {
 
-        version: "1.6.1",
+        version: "1.7.0",
+        planningSubjects, isTaskEligible, visibleTasks, viewDay, archivedTask,
         daySubjectIds,
         daySubjectLabel,
         taskSubjectId,
