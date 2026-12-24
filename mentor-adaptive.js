@@ -14,7 +14,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "1.2.0";
+    const VERSION = "1.3.0";
 
     const ROOT_ID = "mentor-adaptive-root";
     const STYLE_ID = "mentor-adaptive-style";
@@ -137,6 +137,7 @@
     }
 
     function activeSubjects() {
+        if (typeof window.DeltaPlanner?.planningSubjects === "function") return window.DeltaPlanner.planningSubjects();
         return array(state()?.subjects)
             .filter(subject => subject.active !== false);
     }
@@ -200,6 +201,7 @@
     function planningDays() {
         return array(state()?.planning)
             .filter(day => day && day.date)
+            .map(day => day.date > today() ? (window.DeltaPlanner?.viewDay?.(day) ?? day) : day)
             .slice()
             .sort((a, b) =>
                 String(a.date).localeCompare(String(b.date))
