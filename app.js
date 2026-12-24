@@ -2,7 +2,7 @@
    DELTA STUDY 1.0
    Inteligência aplicada à aprovação
    Núcleo principal da plataforma
-   Missão 17.9.14 — vínculo explícito de questões ao catálogo
+   Missão 17.9.25 — acesso autorizado e armazenamento por conta
 ===================================================== */
 
 "use strict";
@@ -10,6 +10,9 @@
 const DeltaStudy = (() => {
 
     const STORAGE_KEY = "delta_study_v1";
+    const protectedStudy = () => document.documentElement?.dataset?.dsPage === "study";
+    const storageKey = () => protectedStudy()
+        ? window.DeltaAccess.storageKey(STORAGE_KEY) : STORAGE_KEY;
 
     const DAYS = [
         "monday",
@@ -315,7 +318,7 @@ const DeltaStudy = (() => {
         try {
 
             const saved = localStorage.getItem(
-                STORAGE_KEY
+                storageKey()
             );
 
             if (!saved) {
@@ -384,7 +387,7 @@ const DeltaStudy = (() => {
         try {
 
             localStorage.setItem(
-                STORAGE_KEY,
+                storageKey(),
                 JSON.stringify(state)
             );
 
@@ -3300,6 +3303,8 @@ const DeltaStudy = (() => {
     ================================================= */
 
     function init() {
+        if (protectedStudy() && !window.DeltaAccess?.isStudyReady()) return false;
+        if (state !== undefined) return true;
 
         state = loadState();
 
@@ -3334,6 +3339,9 @@ const DeltaStudy = (() => {
             new CustomEvent("delta:ready")
 
         );
+
+        if (protectedStudy()) window.DeltaAccess.finishStudy();
+        return true;
 
     }
 
@@ -3414,10 +3422,19 @@ document.addEventListener(
 
     "DOMContentLoaded",
 
-    () => {
-
-        DeltaStudy.init();
-
+    async () => {
+        // A sessão validada e a aprovação do servidor antecedem loadState.
+        if (document.documentElement?.dataset?.dsPage === "study") {
+            try {
+                if (!await window.DeltaAccess?.prepareStudy()) return;
+                DeltaStudy.init();
+            } catch (error) {
+                console.error("Delta Study — falha na inicialização protegida", error);
+                window.DeltaAccess?.showBootError();
+            }
+        } else {
+            DeltaStudy.init();
+        }
     }
 
 );
