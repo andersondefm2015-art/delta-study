@@ -14,7 +14,7 @@
 (function () {
     "use strict";
 
-    const VERSION = "1.2.0";
+    const VERSION = "1.3.0";
     const ROOT = "mentor-goals-root";
     const STYLE = "mentor-goals-style";
 
@@ -2943,8 +2943,7 @@
             "Configurar metas inteligentes",
             `
                 <p>
-                    Personalize seus objetivos sem alterar
-                    as tarefas do planejamento oficial.
+                    Personalize seus objetivos e selecione as disciplinas do seu concurso.
                 </p>
 
                 <form id="mg-goals-form">
@@ -2993,9 +2992,9 @@
                     <h4>Metas individuais por disciplina — aproveitamento (%)</h4>
 
                     <p>
-                        Deixe em branco as disciplinas sem meta individual.
-                        Elas não entram na avaliação de metas por disciplina,
-                        mas os registros de estudo e questões são preservados.
+                        Deixe em branco as disciplinas que não caem no concurso.
+                        Elas ficam fora da Missão do Dia, das pendências e de novos planejamentos.
+                        O histórico e os materiais cadastrados são preservados.
                     </p>
 
                     <div class="mg-form-grid">
@@ -3046,9 +3045,8 @@
                 </form>
 
                 <p>
-                    As metas são indicadores de acompanhamento.
-                    Alterá-las não modifica a disponibilidade
-                    semanal, as tarefas ou as revisões.
+                    As metas não alteram a disponibilidade semanal. Após salvar, use
+                    “Reprogramar a partir de hoje” em Meu planejamento para redistribuir os blocos.
                 </p>
             `
         );
@@ -3230,7 +3228,7 @@
             if (action === "reset-goals") {
                 const confirmed = window.confirm(
                     "Restaurar as metas padrão? " +
-                    "As metas individuais ficarão em branco. " +
+                    "As metas individuais e a seleção de disciplinas serão mantidas. " +
                     "O histórico de estudos será preservado."
                 );
 
@@ -3242,7 +3240,7 @@
                     await saveGoals({
                         ...DEFAULTS,
                         weeklyHours: configuredWeeklyHours(),
-                        subjectGoals: {}
+                        subjectGoals: {...getGoals().subjectGoals}
                     });
 
                 } finally {
