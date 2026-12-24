@@ -1,18 +1,16 @@
-/* DELTA STUDY — Conta e sincronização segura | Missão 17.9.22 | v1.2.0
+/* DELTA STUDY — Conta e sincronização segura | Missão 17.9.25 | v1.3.0
    Compatível com DeltaCloud 1.6.0. Não modifica credenciais nem tabelas. */
 (() => {
 'use strict';
-const VERSION = '1.2.0';
-const LOCAL = 'delta_study_v1';
-const META = 'delta_study_sync_meta_v1';
-const RECOVERY = 'delta_study_sync_recovery_v1';
+const VERSION = '1.3.0';
+let LOCAL, META, RECOVERY;
+const access = () => window.DeltaAccess;
 const $ = id => document.getElementById(id);
 const cloud = () => window.DeltaCloud;
 const DS = () => window.DeltaStudy;
 let started = false, busy = false, remote = null, inspected = false;
 let user = null, enabled = false, blocked = false, baseline = null;
 let lastCheck = 0, lastRaw = null, initialRaw = null, beforeInit = null;
-try { beforeInit = localStorage.getItem(LOCAL); } catch (_) {}
 const clone = x => JSON.parse(JSON.stringify(x));
 const normalized = x => Array.isArray(x) ? x.map(normalized) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map(k => [k, normalized(x[k])])) : x;
 async function hash(x) {
@@ -26,7 +24,12 @@ function status(t) {
 }
 function alertSync(t) { status(t); DS()?.notify?.(t, 'error'); }
 function lock(t) { enabled = false; blocked = true; alertSync(t); }
+function assertAccount() {
+    if (!user || !access()?.isStudyReady() || access().studyUser()?.id !== user.id)
+        throw Error('A sessão foi alterada. Entre novamente antes de sincronizar.');
+}
 function remember(rowHash, localHash, revision) {
+    assertAccount();
     baseline = {owner:user.id, remoteHash:rowHash, localHash, revision};
     localStorage.setItem(META, JSON.stringify(baseline));
     enabled = true; blocked = false; lastRaw = localStorage.getItem(LOCAL);
@@ -56,15 +59,16 @@ async function readLocal() {
 }
 function show(next) {
     user = next || null; enabled = false; blocked = false; baseline = null; remote = null; inspected = false;
-    $('ds-login').hidden = !!user; $('ds-account').hidden = !user;
+    $('ds-account').hidden = !user;
     $('ds-email-display').textContent = user?.email || '';
 }
 async function run(fn) {
-    if (busy) return; busy = true;
+    if (busy || !access()?.isStudyReady()) return; busy = true;
     try { await fn(); } catch (e) { alertSync(e.message || String(e)); }
     finally { busy = false; }
 }
 function restore(row, snapshot, rowHash) {
+    assertAccount();
     if (!valid(row?.state_data)) throw Error('Backup da nuvem incompatível. Nenhum dado foi alterado.');
     // Compare again immediately before writing: never overwrite edits made during the request.
     if (localStorage.getItem(LOCAL) !== snapshot.raw || JSON.stringify(DS().getState()) !== JSON.stringify(snapshot.state)) {
@@ -116,7 +120,7 @@ async function reconcile() {
     lock(remote ? 'Há diferenças entre este navegador e a nuvem. Faça backup e escolha qual versão preservar em Configurações.' : 'Nuvem vazia e dados locais existentes. Confira o backup e use Enviar dados locais para associá-los à sua conta.');
 }
 async function syncTick(force = false) {
-    if (!user || !enabled || blocked || busy || !baseline) return;
+    if (!access()?.isStudyReady() || !user || !enabled || blocked || busy || !baseline) return;
     const raw = localStorage.getItem(LOCAL);
     if (!force && raw === lastRaw && Date.now() - lastCheck < 30000) return;
     await run(async () => {
@@ -142,7 +146,7 @@ async function syncTick(force = false) {
         if (!fresh.raw || JSON.stringify(JSON.parse(fresh.raw)) !== JSON.stringify(fresh.state) || JSON.stringify(DS().getState()) !== JSON.stringify(fresh.state)) return;
         status('Salvando progresso na nuvem…');
         try {
-            const revision = await cloud().save();
+            assertAccount(); const revision = await cloud().save();
             remember(fresh.hash, fresh.hash, revision);
             lastRaw = fresh.raw; // changes made while saving must be sent on the next tick
             status('Progresso sincronizado automaticamente.');
@@ -163,16 +167,18 @@ async function list() {
     }
 }
 function init() {
-    if (started || !$('settings') || !DS()?.getState()) return; started = true;
-    initialRaw = localStorage.getItem(LOCAL);
+    if (started || !$('settings') || !DS()?.getState() || !access()?.isStudyReady()) return;
+    const verified=access().studyUser();
+    if(!verified?.id)return;
+    LOCAL=access().storageKey('delta_study_v1');
+    META=access().storageKey('delta_study_sync_meta_v1');
+    RECOVERY=access().storageKey('delta_study_sync_recovery_v1');
+    beforeInit=access().initialRaw();
+    initialRaw=localStorage.getItem(LOCAL); started=true;
     const p = document.createElement('article'); p.className = 'panel';
-    p.innerHTML = `<h2>Conta e sincronização</h2><p id="ds-cloud-status" role="status">Dados locais preservados. Entre para sincronizar.</p><button type="button" class="secondary-button" id="ds-download">Baixar backup local</button><form id="ds-login"><label>E-mail</label><input id="ds-email" type="email" required autocomplete="username"><label>Senha</label><input id="ds-password" type="password" required autocomplete="current-password"><button class="primary-button" type="submit">Entrar</button></form><div id="ds-account" hidden><p id="ds-email-display"></p><div class="card-actions"><button id="ds-inspect" type="button" class="secondary-button">Consultar nuvem</button><button id="ds-send" type="button" class="primary-button">Enviar dados locais</button><button id="ds-receive" type="button" class="secondary-button">Restaurar da nuvem</button><button id="ds-backup" type="button" class="secondary-button">Backup na nuvem</button><button id="ds-logout" type="button" class="secondary-button">Sair</button></div><h3>Biblioteca privada de PDFs</h3><input id="ds-pdf" type="file" accept="application/pdf,.pdf"><button id="ds-upload" type="button" class="primary-button">Enviar PDF</button><div id="ds-pdf-list"></div></div>`;
+    p.innerHTML = `<h2>Conta e sincronização</h2><p id="ds-cloud-status" role="status">Consultando a sincronização da sua conta.</p><button type="button" class="secondary-button" id="ds-download">Baixar backup local</button><div id="ds-account" hidden><p id="ds-email-display"></p><div class="card-actions"><button id="ds-inspect" type="button" class="secondary-button">Consultar nuvem</button><button id="ds-send" type="button" class="primary-button">Enviar dados locais</button><button id="ds-receive" type="button" class="secondary-button">Restaurar da nuvem</button><button id="ds-backup" type="button" class="secondary-button">Backup na nuvem</button></div><h3>Biblioteca privada de PDFs</h3><input id="ds-pdf" type="file" accept="application/pdf,.pdf"><button id="ds-upload" type="button" class="primary-button">Enviar PDF</button><div id="ds-pdf-list"></div></div>`;
     $('settings').append(p);
     $('ds-download').onclick = () => cloud().download();
-    $('ds-login').onsubmit = e => { e.preventDefault(); run(async () => {
-        const u = await cloud().login($('ds-email').value, $('ds-password').value); $('ds-password').value = '';
-        show(u); status('Consultando o progresso da conta…'); await reconcile(); await list();
-    }); };
     $('ds-inspect').onclick = () => run(async () => {
         remote = await cloud().read(); inspected = true;
         status(remote ? 'Dados na nuvem: ' + remote.updated_at + ' | revisão ' + remote.revision + '. Confira antes de enviar ou restaurar.' : 'Nuvem vazia. Confira o histórico local.');
@@ -183,10 +189,10 @@ function init() {
         if (!confirm('Enviar todo o histórico deste navegador para sua conta? Isso substitui a versão consultada na nuvem.')) return;
         const current = await readLocal();
         if (remote && blank(current.state) && !blank(remote.state_data)) throw Error('Envio bloqueado: este navegador está vazio e a nuvem possui registros. Restaure a nuvem primeiro.');
-        cloud().download(); if (remote) await cloud().backup();
+        cloud().download(); if (remote) { assertAccount(); await cloud().backup(); }
         const now = await readLocal();
         if (current.hash !== now.hash || current.raw !== now.raw || JSON.stringify(DS().getState()) !== JSON.stringify(now.state)) { lock('Dados locais mudaram. Consulte novamente.'); return; }
-        const revision = await cloud().save();
+        assertAccount(); const revision = await cloud().save();
         remember(now.hash, now.hash, revision); lastRaw = now.raw;
         remote = await cloud().read();
         status('Dados enviados com sucesso. Sincronização automática ativada.');
@@ -200,16 +206,16 @@ function init() {
         cloud().download(); const rHash = await hash(latest.state_data);
         restore(latest, current, rHash);
     });
-    $('ds-backup').onclick = () => run(async () => { await cloud().backup(); status('Backup da versão na nuvem criado.'); });
-    $('ds-upload').onclick = () => run(async () => { await cloud().upload($('ds-pdf').files[0]); $('ds-pdf').value = ''; status('PDF enviado.'); await list(); });
-    $('ds-logout').onclick = () => run(async () => { await cloud().logout(); show(null); status('Sessão encerrada. Dados locais permanecem neste navegador.'); });
+    $('ds-backup').onclick = () => run(async () => { assertAccount(); await cloud().backup(); status('Backup da versão na nuvem criado.'); });
+    $('ds-upload').onclick = () => run(async () => { assertAccount(); await cloud().upload($('ds-pdf').files[0]); $('ds-pdf').value = ''; status('PDF enviado.'); await list(); });
     setInterval(() => { void syncTick(); }, 4000);
     window.addEventListener('online', () => { void syncTick(true); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) void syncTick(true); });
     run(async () => {
-        let u;
-        try { u = await cloud().session(); } catch (_) { show(null); status('Entre na conta para sincronizar.'); return; }
-        show(u); if (u) { status('Consultando o progresso da conta…'); await reconcile(); await list(); }
+        // O portal já verificou a sessão; a conta precisa continuar a mesma.
+        const u=access().studyUser();
+        if (!u || u.id!==verified.id) {show(null);lock('Sessão alterada. Entre novamente pela página de acesso.');return;}
+        show(u);status('Consultando o progresso da conta…');await reconcile();await list();
     });
 }
 window.DeltaCloudSync = {version: VERSION, syncNow: () => syncTick(true), getStatus: () => ({enabled, blocked, revision:baseline?.revision ?? null})};
