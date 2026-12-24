@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.20 — abertura dos PDFs e continuação da doutrina
+   Missão 17.9.23 — pendências acumuladas e registro na data efetiva
 ===================================================== */
 
 "use strict";
@@ -18,6 +18,7 @@ const DeltaDailyStudy = (() => {
 
     let selectedDate = null;
     let initialized = false;
+    let lastRenderedToday = null;
 
     function state() {
         return DS.getState();
@@ -31,10 +32,41 @@ const DeltaDailyStudy = (() => {
         return DP.getDay(currentDate());
     }
 
+    // Pendências são referências às tarefas originais: nunca copiar ou
+    // mover tarefas no planejamento só por causa da mudança de data.
+    function pendingEntries(date = DS.today()) {
+        if (date !== DS.today()) return [];
+        const seen = new Set((DP.getDay(date)?.tasks || []).map(task => String(task.id)));
+        const result = [];
+        const previousDays = (state().planning || []).filter(day => day.date < date)
+            .slice().sort((a,b) => String(a.date).localeCompare(String(b.date)));
+        for (const day of previousDays) {
+            for (const task of day.tasks || []) {
+                if (task.id == null || task.completed === true ||
+                    ["completed","cancelled","rescheduled"].includes(task.status)) continue;
+                const key = String(task.id);
+                if (seen.has(key)) continue;
+                seen.add(key);
+                result.push({day,task});
+            }
+        }
+        return result;
+    }
+
+    function getTaskContext(id) {
+        const day = getDay();
+        const task = day?.tasks?.find(task => String(task.id) === String(id));
+        if (task) return {day,task};
+        return pendingEntries(currentDate()).find(entry => String(entry.task.id) === String(id)) || null;
+    }
+
     function getTask(id) {
-        return getDay()?.tasks.find(
-            task => task.id === id
-        );
+        return getTaskContext(id)?.task;
+    }
+
+    function recordDateFor(day) {
+        return currentDate() === DS.today() && day.date < currentDate()
+            ? currentDate() : day.date;
     }
 
     function taskSubjectId(day, task) {
@@ -161,50 +193,66 @@ const DeltaDailyStudy = (() => {
             );
     }
 
-    function syncTaskLog(day, task) {
+    function syncTaskLog(day, task, recordDate = day.date) {
         if (!task || task.id == null) return;
         const logs = state().studyLogs;
-        const previous = logs.find(log => log.taskId === task.id);
+        const matches = logs.filter(log => String(log.taskId ?? "") === String(task.id));
+        if (matches.length && task.actualMinutes == null) return;
 
-        // Um registro antigo sem o campo de duração não deve ser apagado.
-        if (previous && task.actualMinutes == null) return;
-
-        const minutes = Math.max(
-            0,
-            Number(task.actualMinutes || 0) - externalMinutes(day, task)
-        );
+        const minutes = Math.max(0, Number(task.actualMinutes || 0) - externalMinutes(day, task));
         if (!Number.isFinite(minutes)) return;
 
-        if (minutes <= 0) {
-            if (previous) state().studyLogs = logs.filter(log => log.taskId !== task.id);
-            return;
+        // Um registro por tarefa e data efetiva. A conclusão tardia não
+        // desloca os minutos anteriormente registrados na data original.
+        const byDate = new Map();
+        for (const log of matches) {
+            const date = log.date || day.date;
+            if (!byDate.has(date)) byDate.set(date, {
+                previous:log, minutes:Math.max(0, Number(log.minutes || 0) || 0)
+            });
         }
-
-        const next = {
-            ...previous,
-            id: previous?.id || DS.uid(),
-            taskId: task.id,
-            date: day.date,
-            subjectId: taskSubjectId(day, task),
-            type: task.type,
-            title: task.title,
-            minutes,
-            source: "daily-study"
-        };
-
-        if (!previous) {
-            logs.push(next);
-            return;
+        let difference = minutes - [...byDate.values()].reduce((sum,row) => sum+row.minutes,0);
+        if (difference > 0) {
+            const row = byDate.get(recordDate) || {previous:null,minutes:0};
+            row.minutes += difference;
+            byDate.set(recordDate,row);
+        } else if (difference < 0) {
+            // Correção explícita: reduzir primeiro a data editada, depois as
+            // mais recentes. Nunca produzir minutos negativos ou duplicados.
+            const dates = [recordDate,...[...byDate.keys()].filter(date=>date!==recordDate).sort().reverse()];
+            for (const date of dates) {
+                const row = byDate.get(date);
+                if (!row || difference >= 0) continue;
+                const amount = Math.min(row.minutes,-difference);
+                row.minutes -= amount;
+                difference += amount;
+            }
         }
-
-        // Conserva a posição do registro, seu ID e os campos de outros módulos.
-        const position = logs.indexOf(previous);
-        if (Object.keys(next).some(key => next[key] !== previous[key])) {
-            logs[position] = next;
+        const kept = new Set();
+        const nextByDate = new Map();
+        for (const [date,row] of byDate) {
+            if (row.minutes <= 0) continue;
+            nextByDate.set(date,{
+                ...row.previous,
+                id:row.previous?.id || DS.uid(),
+                taskId:task.id,
+                date,
+                subjectId:taskSubjectId(day,task),
+                type:task.type,
+                title:task.title,
+                minutes:row.minutes,
+                source:"daily-study"
+            });
         }
-        if (logs.some((log, index) => index !== position && log.taskId === task.id)) {
-            state().studyLogs = logs.filter((log, index) => index === position || log.taskId !== task.id);
-        }
+        const result = logs.flatMap(log => {
+            if (String(log.taskId ?? "") !== String(task.id)) return [log];
+            const date = log.date || day.date;
+            if (kept.has(date) || !nextByDate.has(date)) return [];
+            kept.add(date);
+            return [nextByDate.get(date)];
+        });
+        for (const [date,log] of nextByDate) if (!kept.has(date)) result.push(log);
+        if (JSON.stringify(result) !== JSON.stringify(logs)) state().studyLogs = result;
     }
 
     function reconcileLogs() {
@@ -342,24 +390,24 @@ const DeltaDailyStudy = (() => {
        STATUS
     ================================================= */
 
-    function statusLabel(task) {
+    function statusLabel(task, day = getDay()) {
 
         if (task.completed === true) {
             return "Finalizada";
         }
 
         if (task.status === "partial") {
-            return "Parcialmente estudada";
+            return day?.date < DS.today() ? "Parcialmente estudada — em atraso" : "Parcialmente estudada";
         }
 
-        if (currentDate() < DS.today()) {
+        if (day?.date < DS.today()) {
             return "Pendente em atraso";
         }
 
         return "Pendente";
     }
 
-    function statusClass(task) {
+    function statusClass(task, day = getDay()) {
 
         if (task.completed === true) {
             return "status-completed";
@@ -369,7 +417,7 @@ const DeltaDailyStudy = (() => {
             return "status-partial";
         }
 
-        if (currentDate() < DS.today()) {
+        if (day?.date < DS.today()) {
             return "status-overdue";
         }
 
@@ -391,10 +439,9 @@ const DeltaDailyStudy = (() => {
 
     function setTaskCompleted(taskId, completed) {
 
-        const day = getDay();
-        const task = getTask(taskId);
-
-        if (!day || !task) return false;
+        const context = getTaskContext(taskId);
+        if (!context) return false;
+        const {day,task} = context;
 
         if (day.date > DS.today()) {
 
@@ -426,7 +473,7 @@ const DeltaDailyStudy = (() => {
 
         task.updatedAt = new Date().toISOString();
 
-        syncTaskLog(day, task);
+        syncTaskLog(day, task, recordDateFor(day));
 
         return DS.commit(
 
@@ -572,9 +619,9 @@ const DeltaDailyStudy = (() => {
 
     function saveTask(card, task, partial = false) {
 
-        const day = getDay();
+        const day = getTaskContext(task.id)?.day;
 
-        if (!day || day.date > DS.today()) return;
+        if (!day || day.date > DS.today() || currentDate() > DS.today()) return;
 
         const data = readFields(card, task, day);
 
@@ -609,7 +656,7 @@ const DeltaDailyStudy = (() => {
 
         }
 
-        syncTaskLog(day, task);
+        syncTaskLog(day, task, recordDateFor(day));
 
         rebuildContentProgress();
 
@@ -1004,9 +1051,9 @@ const DeltaDailyStudy = (() => {
     }
 
     function lawActionContext(control,id) {
-        const day = getDay();
         const card = control.closest("[data-study-task]");
-        const task = card && getTask(card.dataset.studyTask);
+        const context = card && getTaskContext(card.dataset.studyTask);
+        const {day,task} = context || {};
         if (!day || !task || task.type !== "law" || day.date > DS.today()) return null;
         const api = window.DeltaLegislation;
         if (!api) return null;
@@ -1023,6 +1070,7 @@ const DeltaDailyStudy = (() => {
 
     function persistLawAction(container,context,action) {
         const drafts = captureDailyDrafts(container);
+        const viewDate = currentDate();
         const previous = context.task.lawStudyRecorded;
         context.task.lawStudyRecorded = true;
         const saved = action();
@@ -1038,7 +1086,7 @@ const DeltaDailyStudy = (() => {
                 DS.notify("Leitura salva; redistribua os próximos blocos nas Configurações.","error");
             }
         }
-        if (getDay()?.date === context.day.date) restoreDailyDrafts(container,drafts);
+        if (currentDate() === viewDate) restoreDailyDrafts(container,drafts);
         return saved;
     }
 
@@ -1133,7 +1181,7 @@ const DeltaDailyStudy = (() => {
        CARTÃO DA TAREFA
     ================================================= */
 
-    function renderTask(day, task) {
+    function renderTask(day, task, overdue = false) {
 
         const future = day.date > DS.today();
         const subjectLabel = taskSubjectLabel(day, task);
@@ -1183,11 +1231,13 @@ const DeltaDailyStudy = (() => {
                 </p>
 
                 <span class="status-badge
-                    ${statusClass(task)}">
+                    ${statusClass(task, day)}">
 
-                    ${statusLabel(task)}
+                    ${statusLabel(task, day)}
 
                 </span>
+
+                ${overdue ? `<p style="color:#e2ba6b;margin:8px 0;"><strong>Programada para ${esc(DS.formatDate(day.date))}</strong> — pendência acumulada.</p>` : ""}
 
                 <p>${esc(description)}</p>
 
@@ -1271,8 +1321,7 @@ const DeltaDailyStudy = (() => {
                     ${renderArticles(day, task, lawRows)}
 
                     <label>
-                        Tempo efetivamente estudado
-                        (minutos)
+                        ${overdue ? "Tempo acumulado nesta tarefa (minutos)" : "Tempo efetivamente estudado (minutos)"}
                     </label>
 
                     <input
@@ -1282,6 +1331,10 @@ const DeltaDailyStudy = (() => {
                         max="1440"
                         step="1"
                         value="${actual}">
+
+                    ${overdue ? `<small>Valor acumulado. Some apenas o tempo adicional de hoje; os minutos anteriores permanecem no histórico.
+                        ${["questions","simulation"].includes(task.type) ? "Não some o tempo já registrado separadamente em Questões ou Simulados de hoje." : ""}
+                    </small>` : ""}
 
                     ${external > 0 ? `
 
@@ -1459,7 +1512,7 @@ const DeltaDailyStudy = (() => {
                 "click",
                 () => {
 
-                    selectedDate = DS.today();
+                    selectedDate = null;
 
                     render();
                 }
@@ -1471,7 +1524,7 @@ const DeltaDailyStudy = (() => {
 
                     if (!event.target.value) return;
 
-                    selectedDate = event.target.value;
+                    selectedDate = event.target.value === DS.today() ? null : event.target.value;
 
                     render();
                 }
@@ -1616,7 +1669,7 @@ const DeltaDailyStudy = (() => {
        PROGRESSO DIÁRIO
     ================================================= */
 
-    function renderSummary(day) {
+    function renderSummary(day, pending = []) {
 
         const tasks = day?.tasks || [];
 
@@ -1711,7 +1764,14 @@ const DeltaDailyStudy = (() => {
 
                 ${subjectSummary(day)}
 
-                ${tasks.length && progress === 100 ? `
+                ${pending.length ? `<div class="result-item">
+                    <small>Pendências acumuladas</small>
+                    <strong style="color:#e2ba6b;">${pending.length}</strong>
+                    <small>${formatMinutes(pending.reduce((sum,{day,task}) => sum + Math.max(0,
+                        Number(task.plannedMinutes || 0) - Math.max(Number(task.actualMinutes || 0),externalMinutes(day,task))),0))} de tempo estimado restante</small>
+                </div>` : ""}
+
+                ${tasks.length && progress === 100 && !pending.length ? `
 
                     <div class="result-item">
 
@@ -1736,66 +1796,32 @@ const DeltaDailyStudy = (() => {
     function render() {
 
         const day = getDay();
+        const pending = pendingEntries(currentDate());
+        lastRenderedToday = DS.today();
 
         renderDateControls();
 
-        DS.setText(
-            "daily-date",
-            DS.formatDate(currentDate())
-        );
+        DS.setText("daily-date",DS.formatDate(currentDate()));
+        DS.setText("daily-subject", dayLabel(day));
+        renderSummary(day,pending);
 
-        DS.setText(
+        const backlog = pending.length ? `
+            <section class="panel" data-daily-carryover>
+                <h3 style="color:#e2ba6b;margin-bottom:8px;">Pendências acumuladas (${pending.length})</h3>
+                <p>Atividades anteriores ainda não finalizadas. Continue de onde parou.
+                    O planejamento de hoje permanece separado.</p>
+                ${pending.map(({day,task})=>renderTask(day,task,true)).join("")}
+            </section>` : "";
 
-            "daily-subject",
+        const todayHTML = !day
+            ? '<div class="empty-state">Nenhuma atividade programada para esta data.</div>'
+            : !(day.tasks || []).length
+                ? '<div class="empty-state">Dia reservado para descanso.</div>'
+                : day.tasks.map(task=>renderTask(day,task)).join("");
 
-            dayLabel(day)
-
-        );
-
-        renderSummary(day);
-
-        if (!day) {
-
-            DS.setHTML(
-
-                "daily-tasks",
-
-                `<div class="empty-state">
-
-                    Nenhuma atividade programada
-                    para esta data.
-
-                </div>`
-
-            );
-
-        } else if (!day.tasks.length) {
-
-            DS.setHTML(
-
-                "daily-tasks",
-
-                `<div class="empty-state">
-
-                    Dia reservado para descanso.
-
-                </div>`
-
-            );
-
-        } else {
-
-            DS.setHTML(
-
-                "daily-tasks",
-
-                day.tasks.map(
-                    task => renderTask(day, task)
-                ).join("")
-
-            );
-
-        }
+        DS.setHTML("daily-tasks",backlog +
+            (pending.length ? '<h3 style="margin:20px 0 12px;">Atividades programadas para hoje</h3>' : "") +
+            todayHTML);
 
         renderHistory();
         document.dispatchEvent(new CustomEvent("delta:daily-date", {
@@ -1809,9 +1835,9 @@ const DeltaDailyStudy = (() => {
 
     function completeFromCard(card, task, completed) {
 
-        const day = getDay();
+        const day = getTaskContext(task.id)?.day;
 
-        if (!day || day.date > DS.today()) return;
+        if (!day || day.date > DS.today() || currentDate() > DS.today()) return;
 
         const data = readFields(card, task, day);
 
@@ -1954,7 +1980,7 @@ const DeltaDailyStudy = (() => {
                     if ($("question-subject")) {
 
                         $("question-subject").value =
-                            taskSubjectId(getDay(), task) ?? "";
+                            taskSubjectId(getTaskContext(task.id)?.day, task) ?? "";
 
                     }
 
@@ -2029,9 +2055,11 @@ const DeltaDailyStudy = (() => {
                         return;
                     }
 
-                    card.querySelector(
-                        "[data-actual-minutes]"
-                    ).value = minutes;
+                    const input = card.querySelector("[data-actual-minutes]");
+                    const context = getTaskContext(task.id);
+                    input.value = context?.day.date < currentDate()
+                        ? Math.max(Number(task.actualMinutes || 0),externalMinutes(context.day,task)) + minutes
+                        : minutes;
 
                     DS.notify(
                         "Tempo copiado. Salve o registro."
@@ -2124,9 +2152,25 @@ const DeltaDailyStudy = (() => {
 
         initialized = true;
 
-        selectedDate = DS.today();
+        selectedDate = null;
 
         initEvents();
+
+        // Aba deixada aberta durante a virada do dia: atualizar apenas
+        // quando a data mudar; não tocar nos formulários a cada intervalo.
+        if (typeof window.setInterval === "function") {
+            const checkDate = () => {
+                const today = DS.today();
+                if (lastRenderedToday !== today && (selectedDate === null || selectedDate === lastRenderedToday)) {
+                    selectedDate = null;
+                    const drafts = $("daily-tasks") && captureDailyDrafts($("daily-tasks"));
+                    render();
+                    if (drafts) restoreDailyDrafts($("daily-tasks"),drafts);
+                }
+            };
+            window.setInterval(checkDate,30000);
+            document.addEventListener("visibilitychange",()=>{if (!document.hidden) checkDate();});
+        }
 
         reconcileLogs();
 
@@ -2136,14 +2180,14 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.7.1 carregado."
+            "DELTA STUDY — study.js 1.8.0 carregado."
 
         );
     }
 
     return {
 
-        version: "1.7.1",
+        version: "1.8.0",
 
         init,
 
@@ -2157,6 +2201,7 @@ const DeltaDailyStudy = (() => {
         getDay,
 
         getTask,
+        pendingEntries,
 
         setTaskCompleted,
 
@@ -2187,5 +2232,5 @@ if (document.readyState === "complete") {
 }
 
 /* =====================================================
-   FIM DO STUDY.JS — VERSÃO 1.7.1
+   FIM DO STUDY.JS — VERSÃO 1.8.0
 ===================================================== */
