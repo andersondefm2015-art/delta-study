@@ -2,7 +2,7 @@
    Agenda somente leituras efetivamente registradas. Não modifica outras tarefas. */
 (() => {
     "use strict";
-    const VERSION="1.2.0", KEY="lawReviewSchedule";
+    const VERSION="1.3.0", KEY="lawReviewSchedule";
     const DEFAULTS=Object.freeze([7,15,30,60,90,120,180]);
     const WORKLOAD_DEFAULTS=Object.freeze({rate:30,share:50});
     const RATINGS={hard:"Difícil",normal:"Regular",easy:"Fácil"};
@@ -225,7 +225,7 @@
         if(!s||!validDate(date)||date<today())return bySubject;
         const day=arr(s.planning).find(d=>d?.date===date);
         for(const t of arr(day?.tasks)){
-            if(!t||t.type!=="law"||t.completed===true||["cancelled","rescheduled","completed"].includes(t.status))continue;
+            if(!t||t.type!=="law"||(window.DeltaPlanner?.isTaskEligible?.(day,t)===false)||t.completed===true||["cancelled","rescheduled","completed"].includes(t.status))continue;
             const id=t.subjectId??(arr(day.subjectIds).length>1?null:day.subjectId??arr(day.subjectIds)[0]);
             if(id==null)continue; // Nunca atribuir um bloco ambíguo a outra disciplina.
             const key=String(id),row=bySubject.get(key)||{subjectId:key,remaining:0,budget:0};
@@ -247,9 +247,15 @@
             return tot;
         },{cycles:0,minutes:0,unknown:0,articles:0,ready:0});
     }
+    // A agenda original continua preservada nas abas de revisão. A carga
+    // recomendada na Missão do Dia considera apenas as matérias do edital.
+    function reviewSubjectEligible(entry){
+        const selected=window.DeltaPlanner?.planningSubjects?.();
+        return !selected || selected.some(subject=>String(subject.id)===String(entry.subjectId));
+    }
     function getWorkload(date=today()){
         if(!validDate(date)||date<today())return null;
-        const cfg=getWorkloadSettings(),due=getDue(null,date),capacity=timeBudget(date,cfg);
+        const cfg=getWorkloadSettings(),due=getDue(null,date).filter(({entry})=>reviewSubjectEligible(entry)),capacity=timeBudget(date,cfg);
         const debt=estimateRows(due,cfg),late=estimateRows(due.filter(r=>r.entry.nextDate<date),cfg);
         const rows=new Map([...capacity].map(([id,v])=>[id,{...v,required:0,unknown:0,cycles:0,allocated:0,items:[]}]));
         for(const {entry:e,item} of due){
@@ -553,13 +559,13 @@
         }else{
             const day=arr(S()?.planning).find(d=>d.date===date),ids=new Set();
             for(const task of arr(day?.tasks)){
-                if(!task||["cancelled","rescheduled"].includes(task.status))continue;
+                if(!task||window.DeltaPlanner?.isTaskEligible?.(day,task)===false||["cancelled","rescheduled"].includes(task.status))continue;
                 const id=task.subjectId??(arr(day.subjectIds).length>1?null:day.subjectId);
                 if(id!=null)ids.add(String(id));
             }
-            const due=getDue(null,date),matched=due.filter(({entry:e})=>ids.has(String(e.subjectId)));
+            const due=getDue(null,date).filter(({entry})=>reviewSubjectEligible(entry)),matched=due.filter(({entry:e})=>ids.has(String(e.subjectId)));
             const subjects=[...ids].map(id=>({id,summary:getSummary(id,date)})).filter(x=>x.summary.due);
-            const lawBlock=arr(day?.tasks).some(t=>t?.type==="law"&&!["rescheduled","cancelled","completed"].includes(t.status)&&!t.completed);
+            const lawBlock=arr(day?.tasks).some(t=>t?.type==="law"&&window.DeltaPlanner?.isTaskEligible?.(day,t)!==false&&!["rescheduled","cancelled","completed"].includes(t.status)&&!t.completed);
             root.innerHTML=`<h3>Revisões de Lei Seca da data selecionada</h3><p class="lr-muted">${fmt(date)} · ${date>now?"Previsão do calendário atual; não antecipa registros.":"Vencimentos até hoje."}</p>
                 <div class="lr-grid">${metric("Revisões das disciplinas do dia",matched.length)}${metric("Outras disciplinas",due.length-matched.length)}
                     ${metric("Difíceis nas disciplinas do dia",matched.filter(({entry:e})=>e.difficulty==="hard").length)}</div>
