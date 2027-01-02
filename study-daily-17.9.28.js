@@ -3,7 +3,7 @@
    DELTA STUDY 1.1
    CONTROLE DIÁRIO DE ESTUDOS
    CORREÇÃO DA CONCLUSÃO MANUAL
-   Missão 17.9.28 — jurisprudência por assunto da missão
+   Missão 17.9.28.1 — jurisprudência por assunto e histórico recolhível
 ===================================================== */
 
 "use strict";
@@ -1571,17 +1571,55 @@ const DeltaDailyStudy = (() => {
 
         if (!$("daily-study-history")) {
 
-            const history =
-                document.createElement("div");
-
+            const history = document.createElement("details");
             history.id = "daily-study-history";
-
             history.className = "panel";
+            history.open = false;
 
-            container.insertAdjacentElement(
-                "afterend",
-                history
-            );
+            const summary = document.createElement("summary");
+            summary.innerHTML = '<span>Histórico de estudos</span><span class="ds-history-arrow" aria-hidden="true">▾</span>';
+            history.appendChild(summary);
+
+            const list = document.createElement("div");
+            list.id = "daily-study-history-list";
+            history.appendChild(list);
+
+            if (!$("ds-history-collapse-style")) {
+                const style = document.createElement("style");
+                style.id = "ds-history-collapse-style";
+                style.textContent = `
+                    #daily-study-history > summary {
+                        display: flex;
+                        align-items: center;
+                        justify-content: space-between;
+                        gap: 12px;
+                        list-style: none;
+                        cursor: pointer;
+                        font-size: 1.05rem;
+                        font-weight: 700;
+                        line-height: 1.5;
+                        color: inherit;
+                        padding: 4px 0;
+                    }
+                    #daily-study-history > summary::-webkit-details-marker { display: none; }
+                    #daily-study-history > summary:focus-visible {
+                        outline: 2px solid #e2ba6b;
+                        outline-offset: 5px;
+                        border-radius: 4px;
+                    }
+                    #daily-study-history .ds-history-arrow {
+                        color: #e2ba6b;
+                        font-size: 1.2rem;
+                        line-height: 1;
+                        display: inline-block;
+                    }
+                    #daily-study-history[open] > summary > .ds-history-arrow { transform: rotate(180deg); }
+                    #daily-study-history[open] > #daily-study-history-list { padding-top: 16px; }
+                `;
+                document.head.appendChild(style);
+            }
+
+            container.insertAdjacentElement("afterend", history);
         }
 
         const dates = new Set();
@@ -1615,11 +1653,9 @@ const DeltaDailyStudy = (() => {
 
         DS.setHTML(
 
-            "daily-study-history",
+            "daily-study-history-list",
 
             `
-
-                <h3>Histórico de estudos</h3>
 
                 ${sorted.length ? sorted.map(date => {
 
@@ -2218,14 +2254,14 @@ const DeltaDailyStudy = (() => {
 
         console.log(
 
-            "DELTA STUDY — study.js 1.9.2 carregado."
+            "DELTA STUDY — study.js 1.9.3 carregado."
 
         );
     }
 
     return {
 
-        version: "1.9.2",
+        version: "1.9.3",
 
         init,
 
