@@ -76,29 +76,70 @@ async function load(subject){
     index.indexed!==meta.indexed||index.total!==meta.total)throw Error("Índice em atualização; tente novamente.");
  return {kind:"ready",slug,meta,index,manifest};
 }
+const LEVEL_LABELS=Object.freeze({3:"Alta",2:"Média",1:"Complementar"});
+const levelOf=(topic,term)=>[1,2,3].includes(topic?.term_levels?.[term])?topic.term_levels[term]:2;
+function countLevels(rows){
+ const counts={high:0,medium:0,complementary:0};
+ for(const row of rows){
+  if(row.level===3)counts.high++;
+  else if(row.level===2)counts.medium++;
+  else if(row.level===1)counts.complementary++;
+ }
+ return counts;
+}
+function compareRows(a,b){
+ return b.level-a.level || b.terms.length-a.terms.length ||
+ String(b.record.data||"").localeCompare(String(a.record.data||""))||b.id.localeCompare(a.id);
+}
 function match(index, labels){
- const results=new Map(), perTopic=[], termsSet=new Set(Object.values(index.topics).flatMap(x=>Array.isArray(x.terms)?x.terms:[]));
+ const results=new Map(), perTopic=[];
+ const topics=Object.values(index.topics||{});
+ const termsSet=new Set(topics.flatMap(x=>Array.isArray(x.terms)?x.terms:[]));
  for(const label of topicList(labels)){
   const k=key(label);
-  // Somente título normalizado idêntico ou termo indexado idêntico.
-  // Nunca substituir pela matéria inteira, nem usar palavras isoladas do título.
+  // O catálogo identifica o assunto; termos específicos são procurados na matéria,
+  // jamais uma pesquisa genérica da disciplina ou por palavras soltas do título.
   const mapped=Object.prototype.hasOwnProperty.call(index.topics,k)?index.topics[k]:null;
   const terms=Array.isArray(mapped?.terms)&&mapped.terms.length?mapped.terms:(termsSet.has(k)?[k]:[]);
-  const ids=new Set();
+  const matchesForTopic=new Map();
   for(const term of terms){
    const hits=Object.prototype.hasOwnProperty.call(index.matches,term)?index.matches[term]:[];
    if(!Array.isArray(hits))continue;
+   const level=mapped?levelOf(mapped,term):2;
    for(const id of hits){
     if(typeof id!=="string"||!/^STJ-\d{1,20}$/.test(id)||!Object.prototype.hasOwnProperty.call(index.records,id)||!index.records[id]||typeof index.records[id]!=="object")continue;
-    ids.add(id);
-    const old=results.get(id)||{id,record:index.records[id],terms:new Set(),topics:new Set()};
-    old.terms.add(term);old.topics.add(label);results.set(id,old);
+    const entry=matchesForTopic.get(id)||{label,level:0,terms:new Set()};
+    entry.level=Math.max(entry.level,level);entry.terms.add(term);matchesForTopic.set(id,entry);
    }
   }
-  perTopic.push({label,indexed:terms.length>0,count:ids.size});
+  for(const [id,entry] of matchesForTopic){
+   const row=results.get(id)||{id,record:index.records[id],topicMatches:[]};
+   row.topicMatches.push({...entry,terms:[...entry.terms].sort()});results.set(id,row);
+  }
+  perTopic.push({label,indexed:terms.length>0,count:matchesForTopic.size,counts:countLevels(matchesForTopic.values())});
  }
- const rows=[...results.values()].map(x=>({...x,terms:[...x.terms].sort(),topics:[...x.topics]})).sort((a,b)=>String(b.record.data||"").localeCompare(String(a.record.data||""))||b.id.localeCompare(a.id));
- return {rows,perTopic};
+ const rows=[...results.values()].map(row=>projectRow(row,row.topicMatches)).sort(compareRows);
+ return {rows,perTopic,counts:countLevels(rows),ranked:topics.some(t=>t.term_levels&&Object.keys(t.term_levels).length>0)};
+}
+function projectRow(row,topicMatches){
+ const terms=[...new Set(topicMatches.flatMap(t=>t.terms))].sort();
+ return {...row,topicMatches,level:Math.max(...topicMatches.map(t=>t.level)),terms,topics:topicMatches.map(t=>t.label)};
+}
+function selectRows(rows,topic="",filter="priority"){
+ const selected=[];
+ for(const row of rows){
+  const matches=topic ? row.topicMatches.filter(t=>t.label===topic) : row.topicMatches;
+  if(!matches.length)continue;
+  // A classificação segue o assunto atualmente selecionado. Um julgado de nível alto
+  // em A não é exibido como alto em B quando B apenas tem correspondência complementar.
+  const item=projectRow(row,matches);
+  if(filter==="priority"&&item.level<2)continue;
+  if(filter==="high"&&item.level!==3)continue;
+  if(filter==="medium"&&item.level!==2)continue;
+  if(filter==="complementary"&&item.level!==1)continue;
+  selected.push(item);
+ }
+ return selected.sort(compareRows);
 }
 function el(tag, text, cls){
  const node=document.createElement(tag);
@@ -126,18 +167,20 @@ async function hydratePanel(panel){
   if(bundle.kind!=="ready"){show(target,bundle.reason);return;}
   const {index}=bundle,result=match(index,topics);
   target.replaceChildren();
-  const count=result.rows.length;
-  target.append(el("p",count?count+" acórdão(s) com correspondência temática no banco.":"Nenhum acórdão com correspondência temática encontrado no índice disponível."));
+  const count=result.rows.length, c=result.counts, priority=selectRows(result.rows);
+  target.append(el("p",count?(c.high+" alta · "+c.medium+" média · "+c.complementary+" complementar(es) no banco."):"Nenhum acórdão com correspondência temática encontrado no índice disponível."));
+  if(count&&!priority.length)target.append(el("p","Somente resultados complementares. Abra a seleção e escolha Complementares; não são apresentados como correspondências diretas."));
+  if(!result.ranked)target.append(el("p","Índice anterior disponível. Aguarde a atualização temática 17.9.29."));
   if(index.indexed<index.total)target.append(el("p","Indexação parcial da matéria: "+index.indexed+" de "+index.total+" acórdãos; podem existir outros resultados ainda não indexados."));
   const missing=result.perTopic.filter(t=>!t.indexed);
   if(missing.length)target.append(el("p","Assuntos sem termos indexados: "+missing.map(x=>x.label).join("; ")+"."));
-  for(const row of result.rows.slice(0,3)){
+  for(const row of priority.slice(0,3)){
    const p=el("p",null);
    const a=openLink(missionURL(subject,topics,row.id),row.record.tribunal+" · "+row.record.processo);
-   p.append(a,document.createTextNode(" — "+row.terms.slice(0,2).join("; ")));
+   p.append(a,document.createTextNode(" — "+LEVEL_LABELS[row.level]+": "+row.terms.slice(0,2).join("; ")));
    target.append(p);
   }
-  if(count)target.append(el("p","Correspondências textuais automáticas; consulte a revisão e o inteiro teor no banco."));
+  if(count)target.append(el("p","Classificação por correspondência textual, não por validade jurídica; confira a revisão e o inteiro teor."));
  }catch(_){
   if(panel.isConnected)show(target,"Índice temático ainda indisponível. Não foram exibidos julgados genéricos; tente após a indexação no Delta Juris.");
  }
@@ -163,5 +206,5 @@ async function loadBank(slug){
  if(!Array.isArray(rows)||rows.length!==d.total)throw Error("Banco em atualização.");
  return {meta:d,rows};
 }
-window.DeltaJurisMission=Object.freeze({version:"1.0.0",BASE,norm,key,subjectId,topicList,missionURL,queryFromURL,load,match,hydrate,officialLink,loadBank});
+window.DeltaJurisMission=Object.freeze({version:"1.1.0",BASE,norm,key,subjectId,topicList,missionURL,queryFromURL,load,match,selectRows,LEVEL_LABELS,countLevels,hydrate,officialLink,loadBank});
 })();
